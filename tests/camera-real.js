@@ -13,7 +13,9 @@ const SETUPS = [
   { name: 'Handy hochkant 40°', az: 40, el: -12, dist: 6, roll: 90, W: 720, H: 1280 },
   { name: 'fast frontal 10°, 1,5 m', az: 10, el: -8, dist: 8.8 },
   { name: 'weit weg 2 m, 35°', az: 35, el: -10, dist: 11.8 },
-  { name: 'sehr flach 65°, 0,8 m', az: 65, el: -5, dist: 4.7 }
+  { name: 'sehr flach 65°, 0,8 m', az: 65, el: -5, dist: 4.7 },
+  { name: 'Handy auf Tisch, steil von unten', az: 5, el: -40, dist: 9, roll: 90, W: 720, H: 1280 },
+  { name: 'Handy auf Tisch, unten + seitlich', az: 30, el: -35, dist: 8, roll: 90, W: 720, H: 1280 }
 ];
 const CALN = process.env.CALNOISE === undefined ? 1.5 : +process.env.CALNOISE;
 const STYLE_NAMES = ['silber', 'schwarz', 'rot', 'blau'];
