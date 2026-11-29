@@ -573,3 +573,45 @@ button.hbox.act:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 
 .arrows .arrow .i { width: 26px; height: 26px; }
 .arrows .arrow.hit { color: var(--double); }
 .arrows .arrow.miss { color: var(--triple); }
+
+/* ---------- Kamera-Zählung (js/camera.js) ---------- */
+.cam-btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border: 0; border-radius: 999px; background: none; color: var(--muted);
+}
+.cam-btn svg.i { width: 22px; height: 22px; }
+.cam-btn .cam-dot { position: absolute; top: 7px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: 0 0 0 2px var(--bg); }
+.cam-btn.on { color: var(--accent); }
+.cam-btn.on .cam-dot { background: var(--accent); }
+.cam-btn.wait { color: var(--warn); }
+.cam-btn.wait .cam-dot { background: var(--warn); }
+.cam-btn.cal .cam-dot { background: var(--single); }
+.cam-btn.err .cam-dot { background: var(--triple); }
+
+/* Das Kamera-Fenster bleibt im Hintergrund bestehen (unsichtbar), damit die Kamera weiterläuft. */
+.cam-panel {
+  position: fixed; inset: 0; z-index: 1; opacity: 0; pointer-events: none;
+  display: flex; flex-direction: column; gap: 10px; background: var(--bg);
+  padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+}
+.cam-panel.open { z-index: 45; opacity: 1; pointer-events: auto; }
+.cam-head { display: flex; align-items: center; min-height: 48px; }
+.cam-title { flex: 1; font-family: var(--font-display); font-size: 21px; font-weight: 700; }
+.cam-panel.open { overflow-y: auto; }
+.cam-view { position: relative; flex: none; height: 54vh; min-height: 220px; background: #000; border-radius: var(--radius); overflow: hidden; }
+.cam-view video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.cam-view .cam-ov { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cam-view .cam-ov { touch-action: none; cursor: crosshair; }
+.cam-loupe {
+  position: absolute; top: 12px; left: 12px; width: 128px; height: 128px; border-radius: 50%;
+  border: 3px solid #ffd24a; background: #000; display: none; pointer-events: none;
+}
+.cam-loupe.on { display: block; }
+.cam-info { font-size: 15px; line-height: 1.4; }
+.cam-info .cam-sub { color: var(--muted); font-size: 13px; }
+.cam-actions { display: flex; flex-direction: column; gap: 8px; }
+.cam-row { display: flex; gap: 8px; }
+.cam-row .btn { flex: 1; padding-left: 6px; padding-right: 6px; font-size: 14px; }
+@media (min-width: 820px) {
+  .cam-panel.open { inset: 24px; border-radius: 22px; box-shadow: var(--shadow); max-width: 980px; margin: 0 auto; }
+}

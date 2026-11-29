@@ -21,6 +21,7 @@ Code ändern: neuen Wert für `INVITE_CODE` setzen. Wer schon freigeschaltet ist
 | `public/index.html`, `public/app/index.html` | Einstieg Gastmodus bzw. Freunde-Bereich |
 | `public/js/engine.js` | Spiellogik, 1:1 aus den Swift-Engines übertragen |
 | `public/js/app.js` | Oberfläche, Gastmodus und Abgleich mit dem Server |
+| `public/js/camera.js` | Kamera-Zählung: Kalibrierung, Pfeilerkennung per Bildvergleich, alles nur im Browser |
 | `public/fonts/` | Schriften lokal (keine Verbindung zu Google) |
 | `public/sw.js` | Offline-Betrieb. Bei jeder Änderung `VERSION` hochzählen. |
 | `src/worker.js` | Server für `/api/*`: prüft die Access-Anmeldung, liest/schreibt D1 |
@@ -46,3 +47,24 @@ printf 'DEV_SKIP_AUTH_EMAIL=test@example.com\nINVITE_CODE=test\n' > .dev.vars
 npx wrangler dev
 ```
 Dann http://localhost:8787 (Gast) bzw. http://localhost:8787/app/ (Freunde, ohne Anmeldung). `DEV_SKIP_AUTH_EMAIL` nur lokal verwenden, nie im Dashboard setzen.
+
+## Kamera-Zählung
+
+Im Spiel und im Training gibt es oben rechts ein Kamera-Symbol. Ablauf:
+
+1. Handy fest hinstellen (Stativ/Halter), seitlich schräg zur Scheibe (ideal 30–60°), ca. 1 m entfernt, ganze Scheibe im Bild.
+2. Kalibrieren: Außenkante des Doppelrings bei 20, 6, 3 und 11 antippen. Das grüne Netz muss auf der Scheibe liegen.
+3. Werfen. Jeder neue Pfeil ist ein neuer Fleck im Bild; seine Spitze wird über die Kalibrierung in ein Feld umgerechnet.
+   Nach einer Aufnahme wartet die Kamera, bis die Pfeile gezogen sind (große Bewegung vor der Scheibe, danach ruhiges Bild).
+
+Keine Bilder verlassen das Gerät. Die Kalibrierpunkte stehen im Freunde-Bereich im localStorage (`darts.camera.v1`), im Gastmodus nur im Speicher.
+
+Tests (ohne Kamera, mit simulierter Scheibe):
+
+```
+node tests/camera-geometry.js    # Feldbestimmung und Kalibrier-Mathematik nachrechnen
+node tests/camera-sim.js 10      # Erkennungsquote für verschiedene Kamera-Positionen
+node tests/camera-sim.js ablauf  # Sonderfälle: Pfeil fällt heraus, Person vor der Scheibe, Ziehen
+node tests/camera-modes.js       # Eintragen in allen Spiel- und Trainingsmodi inkl. Rückgängig (Browser)
+node tests/camera-e2e.js         # Ablauf im Browser: Kalibrieren, Werfen, Ziehen, Korrigieren, Kamera aus
+```
