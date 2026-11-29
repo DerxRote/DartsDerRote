@@ -181,6 +181,7 @@
 
     reset() {
       this.hasRef = false; this.refMean = 0; this.prev = null; this.prevMean = 0;
+      this.empty = null; this.emptyMean = 0; this.since = 0;
       this.stable = 0; this.moved = false; this.state = 'armed'; this.blocked = 0;
       this.last = null;
     }
@@ -217,9 +218,29 @@
       if (!this.ref || this.ref.length !== d.length) this.ref = new Uint8ClampedArray(d.length);
       this.ref.set(d); this.refMean = m; this.hasRef = true; this.blocked = 0;
     }
+    /** Bild der leeren Scheibe (nach dem Start bzw. nach dem Pfeile-Ziehen). Damit lässt sich ein gezogener
+        Pfeil von einem neuen unterscheiden: Wo ein Pfeil verschwindet, sieht es danach wieder aus wie leer. */
+    setEmpty(d, m) {
+      if (!this.empty || this.empty.length !== d.length) this.empty = new Uint8ClampedArray(d.length);
+      this.empty.set(d); this.emptyMean = m; this.since = 0;
+    }
+    /** Anteil der veränderten Pixel (this.bin), die jetzt wieder wie die leere Scheibe aussehen. */
+    backToEmpty(d, m) {
+      if (!this.empty) return 0;
+      const T = this.o.diff, off = this.emptyMean - m, idx = this.idx, bin = this.bin, e = this.empty;
+      let all = 0, same = 0;
+      for (let k = 0; k < idx.length; k++) {
+        const i = idx[k];
+        if (!bin[i]) continue;
+        all++;
+        const p = i * 4;
+        if (Math.abs(d[p] + off - e[p]) <= T && Math.abs(d[p + 1] + off - e[p + 1]) <= T && Math.abs(d[p + 2] + off - e[p + 2]) <= T) same++;
+      }
+      return all ? same / all : 0;
+    }
 
     /** Pfeile wurden gezogen (oder neu anfangen): nächstes ruhiges Bild wird das neue Vergleichsbild. */
-    rebaseSoon() { this.hasRef = false; this.state = 'armed'; this.blocked = 0; }
+    rebaseSoon(boardEmpty) { this.hasRef = false; this.state = 'armed'; this.blocked = 0; if (boardEmpty) this.since = 0; }
     waitForPull() { this.state = 'waitPull'; this.moved = false; }
     resume() { if (this.state === 'waitPull') this.state = 'armed'; }
 
@@ -237,7 +258,11 @@
       if (motion > this.motionPx) { this.stable = 0; this.moved = true; return { type: 'motion', n: motion }; }
       this.stable++;
       if (!this.hasRef) {
-        if (this.stable >= this.o.stableFrames) { this.setReference(d, m); this.moved = false; return { type: 'ready' }; }
+        if (this.stable >= this.o.stableFrames) {
+          this.setReference(d, m); this.moved = false;
+          if (!this.empty || this.since === 0) this.setEmpty(d, m);
+          return { type: 'ready' };
+        }
         return null;
       }
       // Auswerten, sobald es nach Bewegung ruhig ist – und zur Sicherheit regelmäßig auch ohne erkannte Bewegung.
@@ -246,12 +271,16 @@
       const n = this.changed(d, this.ref, this.refMean - m, true);
 
       if (this.state === 'waitPull') {
-        if (n >= this.minDart * 1.5) { this.setReference(d, m); this.state = 'armed'; this.moved = false; return { type: 'pulled', n: n }; }
+        // Pfeile gezogen: deutliche Änderung, aber nicht mehr so groß wie eine Person vor der Scheibe
+        if (n >= this.minDart * 1.5 && n <= this.maxDart) {
+          this.setReference(d, m); this.setEmpty(d, m); this.state = 'armed'; this.moved = false;
+          return { type: 'pulled', n: n };
+        }
         return null;
       }
       if (n < this.minDart) {
         // Nur Rauschen: Vergleichsbild sanft nachführen (Licht ändert sich langsam)
-        if (n < this.minDart * 0.5) this.setReference(d, m);
+        if (n < this.minDart * 0.5) { this.setReference(d, m); if (this.since === 0) this.setEmpty(d, m); }
         this.moved = false;
         return null;
       }
@@ -260,10 +289,20 @@
         if (this.blocked >= Math.ceil(this.o.blockedRebase / 8)) { this.setReference(d, m); return { type: 'rebased', n: n }; }
         return { type: 'blocked', n: n };
       }
+      if (this.since > 0 && this.backToEmpty(d, m) > 0.6) {
+        // Ein Pfeil wurde herausgezogen (sieht wieder aus wie die leere Scheibe) – nichts eintragen
+        this.setReference(d, m); this.moved = false;
+        this.since = Math.max(0, this.since - 1);
+        // Alle Pfeile auf einmal gezogen? Dann ist die Scheibe wieder leer.
+        if (this.changed(d, this.empty, this.emptyMean - m, false) < this.minDart) this.since = 0;
+        if (this.since === 0) this.setEmpty(d, m);
+        return { type: 'removed', n: n };
+      }
       const found = this.locate();
       this.moved = false;
       if (!found) return null;
       this.setReference(d, m);
+      this.since++;
       const b = project(this.Hinv, found.x, found.y);
       const ev = { type: 'dart', x: found.x, y: found.y, board: b, score: scoreAt(b[0], b[1]), n: n, method: found.method };
       this.last = ev;
@@ -273,11 +312,12 @@
     /** Sucht im Unterschiedsbild den Pfeil und dessen Spitze. */
     locate() {
       const w = this.w, h = this.h;
-      // Einzelne Ausreißer entfernen: Pixel braucht mindestens 2 veränderte Nachbarn (4er-Nachbarschaft)
+      // Einzelne Ausreißer entfernen: Pixel braucht mindestens 2 veränderte Nachbarn (auch schräg,
+      // damit die dünne Pfeilspitze nicht verschwindet, wenn sie diagonal im Bild liegt)
       const src = this.bin, bin = new Uint8Array(w * h);
       for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
         const i = y * w + x;
-        if (src[i] && (src[i - 1] + src[i + 1] + src[i - w] + src[i + w]) >= 2) bin[i] = 1;
+        if (src[i] && (src[i - 1] + src[i + 1] + src[i - w] + src[i + w] + src[i - w - 1] + src[i - w + 1] + src[i + w - 1] + src[i + w + 1]) >= 2) bin[i] = 1;
       }
       // Zusammenhängende Flecken
       const label = new Int32Array(w * h), queue = new Int32Array(w * h);
@@ -513,7 +553,7 @@
         text = '<b>Schritt ' + (k + 1) + ' von 4:</b> Tippe auf die <b>Außenkante des Doppelrings bei der ' + CAL_NAMES[k] + '</b> (' + CAL_WHERE[k] + '), genau in der Mitte des Felds. Finger halten zeigt eine Lupe, Loslassen setzt den Punkt.';
         btns = (k ? '<button class="btn block" data-cam="undoPoint">Letzten Punkt löschen</button>' : '') + '<button class="btn block" data-cam="stop">Kamera aus</button>';
       } else {
-        text = '<b>Passt das grüne Netz auf die Scheibe?</b> Wenn nicht, ziehe die vier Punkte zurecht. Das Handy darf sich danach nicht mehr bewegen.';
+        text = '<b>Passt das grüne Netz auf die Scheibe?</b> Wenn nicht, ziehe die vier Punkte zurecht. Zieh vor dem Start alle Pfeile aus der Scheibe. Das Handy darf sich danach nicht mehr bewegen.';
         btns = '<button class="btn primary block" data-cam="start">Zählen starten</button><button class="btn block" data-cam="recal">Neu setzen</button>';
       }
     } else if (S.phase === 'running') {
@@ -603,7 +643,10 @@
       if (Date.now() - S.idleSince > IDLE_STOP_MS) stopAll();
       return;
     }
-    if (S.status === 'idle') { S.status = 'wait'; S.det.rebaseSoon(); updatePanel(); }
+    if (S.status === 'idle') {
+      // Zurück aus einer Pause (Dialog, Auswahl …): Vergleichsbild behalten, Warten aufs Ziehen beibehalten
+      S.status = S.det.state === 'waitPull' ? 'pull' : 'ready'; updatePanel(); refreshButton();
+    }
     const r = S.roi;
     S.gctx.drawImage(S.video, r.sx, r.sy, r.sw, r.sh, 0, 0, r.w, r.h);
     let img;
@@ -618,6 +661,7 @@
   function handle(ev, t) {
     if (ev.type === 'ready') setStatus('ready');
     else if (ev.type === 'pulled') { S.onBoard = 0; S.marks = []; setStatus('ready'); }
+    else if (ev.type === 'removed') { if (S.status === 'pull' || S.status === 'blocked') { S.onBoard = 0; S.marks = []; setStatus('ready'); } }
     else if (ev.type === 'blocked') { if (S.status !== 'pull') setStatus('blocked'); }
     else if (ev.type === 'rebased') {
       if (S.status !== 'pull') { setStatus('ready'); note('Kamera: Das Bild hat sich stark verändert. Wenn das Handy bewegt wurde, bitte neu kalibrieren.'); }
@@ -642,11 +686,16 @@
   /** Nach jeder Änderung in der App: zählt Pfeile auf der Scheibe und merkt, wann eine Aufnahme fertig ist. */
   function syncTarget(force) {
     const t = target();
-    if (!t) { S.targetKey = null; S.lastCount = null; return; }
+    if (!t) return; // kurz nichts einzutragen (Dialog, Auswahl …): Stand merken, nicht zurücksetzen
     const count = t.count();
     if (force || t.key !== S.targetKey || S.lastCount === null) {
+      const dartsLeft = S.onBoard > 0 || (S.det && S.det.state === 'waitPull');
       S.targetKey = t.key; S.lastCount = count; S.onBoard = 0; S.marks = [];
-      if (S.det) { S.det.rebaseSoon(); if (S.phase === 'running') setStatus('wait'); }
+      if (S.det) {
+        // Neues Spiel/Training: Stecken noch Pfeile von vorher, erst aufs Ziehen warten
+        if (!force && dartsLeft) { S.det.waitForPull(); setStatus('pull'); }
+        else if (force) { S.det.rebaseSoon(); if (S.phase === 'running') setStatus('wait'); }
+      }
       return;
     }
     const diff = count - S.lastCount;
@@ -746,9 +795,12 @@
     L.style.left = (sx < vr.box.width / 2 ? vr.box.width - 140 : 12) + 'px';
     g.imageSmoothingEnabled = false;
     g.clearRect(0, 0, 128, 128);
-    try { g.drawImage(S.video, vp[0] - half, vp[1] - half, half * 2, half * 2, 0, 0, 128, 128); } catch (e) { /* egal */ }
+    // Quellausschnitt im Bild halten (Safari zeichnet sonst nichts)
+    const qx = Math.max(0, Math.min(S.vw - half * 2, vp[0] - half)), qy = Math.max(0, Math.min(S.vh - half * 2, vp[1] - half));
+    try { g.drawImage(S.video, qx, qy, half * 2, half * 2, 0, 0, 128, 128); } catch (e) { /* egal */ }
+    const cx = 64 + (vp[0] - half - qx) * z, cy = 64 + (vp[1] - half - qy) * z;
     g.strokeStyle = '#ffd24a'; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(64, 44); g.lineTo(64, 58); g.moveTo(64, 70); g.lineTo(64, 84); g.moveTo(44, 64); g.lineTo(58, 64); g.moveTo(70, 64); g.lineTo(84, 64); g.stroke();
+    g.beginPath(); g.moveTo(cx, cy - 20); g.lineTo(cx, cy - 6); g.moveTo(cx, cy + 6); g.lineTo(cx, cy + 20); g.moveTo(cx - 20, cy); g.lineTo(cx - 6, cy); g.moveTo(cx + 6, cy); g.lineTo(cx + 20, cy); g.stroke();
   }
 
   // ---- Antippen und Ziehen der Kalibrierpunkte
@@ -792,7 +844,7 @@
     undoPoint() { S.pts.pop(); computeH(); S.zoom = null; updatePanel(); drawOverlay(); },
     recal() { S.det = null; S.phase = 'calibrating'; S.pts = []; S.Hv = null; S.zoom = null; S.marks = []; updatePanel(); refreshButton(); drawOverlay(); },
     start() { startDetecting(); showPanel(false); note('Kamera zählt mit. Tipp auf das Kamera-Symbol für Einstellungen.'); },
-    pulled() { if (S.det) { S.det.rebaseSoon(); S.onBoard = 0; S.marks = []; setStatus('wait'); } }
+    pulled() { if (S.det) { S.det.rebaseSoon(true); S.onBoard = 0; S.marks = []; setStatus('wait'); } }
   };
 
   document.addEventListener('visibilitychange', () => {

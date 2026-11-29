@@ -189,7 +189,7 @@ function run(opts) {
   return { name: opts.name, total: total, exact: ok, segment: okSeg, missed: missed, meanErrMm: (errSum / Math.max(1, total - missed)).toFixed(1), biasMm: bias.map((b) => (b / Math.max(1, total - missed)).toFixed(1)), foot: camEst && camEst.foot.map((x) => x.toFixed(2)), fails: fails.slice(0, 6) };
 }
 
-const visits = +(process.argv[2] || 10);
+const visits = process.argv[2] === 'ablauf' ? 0 : +(process.argv[2] || 10);
 const setups = [
   { name: 'seitlich 45°, leicht unten, 1 m', az: 45, el: -10, dist: 5.9 },
   { name: 'seitlich 30°, unten 20°, 1,2 m', az: 30, el: -20, dist: 7 },
@@ -198,7 +198,40 @@ const setups = [
   { name: 'Handy hochkant (90° gedreht), 40°', az: -40, el: -15, dist: 6, roll: 90 },
   { name: '45° mit Schatten', az: 45, el: -10, dist: 5.9, shadow: true }
 ];
-const only = process.argv[3]; for (const s of setups.filter((x, i) => !only || String(i) === only)) {
+const only = process.argv[3]; for (const s of (visits ? setups : []).filter((x, i) => !only || String(i) === only)) {
   const res = run(Object.assign({ tapErr: +(process.env.TAPERR || 1.5), noise: 3, visits: visits }, s));
   console.log(JSON.stringify(res));
 }
+
+// ---- Sonderfälle des Ablaufs
+function scenarios() {
+  seed = 4242;
+  const cam = camera(45, -10, 5.9);
+  const board = renderBoard(cam);
+  const Hv = C.homography(C.CAL_BOARD, C.CAL_BOARD.map((p) => proj(cam, [p[0], p[1], 0])));
+  const roi = C.roiFor(Hv, W, H, 720);
+  const est = C.estimateCamera(Hv, W, H);
+  const mk = () => new C.Detector(roi.w, roi.h, roi.H, { foot: est.foot, height: est.height });
+  const frame = (darts, hide) => {
+    const img = Float32Array.from(board);
+    darts.forEach((d) => drawDart(img, cam, d, true));
+    const out = crop(img, roi, 1, 3);
+    if (hide) for (let i = 0; i < out.length; i += 4) if ((i / 4) % roi.w > roi.w * 0.3) { out[i] = 90; out[i + 1] = 60; out[i + 2] = 50; }
+    return out;
+  };
+  const feed = (det, darts, n, hide) => { const evs = []; for (let i = 0; i < n; i++) { const e = det.feed(frame(darts, hide)); if (e && e.type !== 'motion') evs.push(e.type + (e.score ? ':' + e.score.s + 'x' + e.score.m : '')); } return evs; };
+  const A = { x: 0.03, y: 0.6, tx: 0, ty: 0.15, k: 0 }, B = { x: -0.4, y: -0.3, tx: 0, ty: 0.15, k: 1 };
+  const res = {};
+  let det = mk(); feed(det, [], 5);
+  res.zweiDarts = feed(det, [A], 6).concat(feed(det, [A, B], 6));
+  res.pfeilFaelltRaus = feed(det, [B], 6);              // A fällt heraus: soll "removed" sein, kein Dart
+  det = mk(); feed(det, [], 5); feed(det, [A, B], 6);
+  det.rebaseSoon(); feed(det, [A, B], 5);               // Zustand verloren (z. B. neues Spiel), Pfeile stecken noch
+  res.ziehenOhneWarten = feed(det, [], 2, true).concat(feed(det, [], 8)); // ziehen: darf keinen Dart melden
+  det = mk(); feed(det, [], 5); feed(det, [A], 6); det.waitForPull();
+  res.personStehtDavor = feed(det, [], 12, true);       // Person steht ruhig vor der Scheibe: noch nicht "gezogen"
+  res.personGeht = feed(det, [], 8);                    // danach leer: jetzt "pulled"
+  res.neuerDartDanach = feed(det, [B], 6);
+  return res;
+}
+if (process.argv[2] === 'ablauf') console.log(JSON.stringify(scenarios(), null, 1));

@@ -835,14 +835,16 @@
       return h;
     }
     const t = e.currentTarget;
+    const cam = r.camHits || []; // von der Kamera schon erkannte Darts dieser Runde
     let buttons = '';
     for (let k = 0; k <= 3; k++) buttons += '<button class="key ' + (k === 0 ? 'k-triple' : 'k-double filled') + '" data-a="bobsHits" data-v="' + k + '">' + k + '</button>';
     const inner = '<div class="train"><div class="meta-row"><span>Runde ' + (e.rounds.length + 1) + ' von ' + B.targets.length + '</span><span>' + e.totalHits + ' Treffer</span></div>' +
       '<div class="grow"><div class="big-label">Punkte</div><div class="big-target">' + e.score + '</div>' +
       '<div style="font-size:22px;font-weight:700">Wirf 3 Darts auf ' + B.label(t) + '</div>' +
       '<div class="sub" style="color:var(--muted);font-size:13px">Treffer: +' + B.value(t) + ' je Dart · Kein Treffer: −' + B.value(t) + '</div></div>' +
+      (cam.length ? '<div class="center" style="color:var(--muted);font-size:13px">Kamera: ' + cam.length + ' von 3 Darts erkannt, ' + cam.filter(Boolean).length + ' Treffer</div>' : '') +
       '<div class="center strong">Wie oft getroffen?</div><div class="hits4">' + buttons + '</div>' +
-      '<div class="center"><button class="link-btn" data-a="trainUndo"' + (e.rounds.length ? '' : ' disabled') + '>' + icon('undo') + ' Rückgängig</button></div></div>';
+      '<div class="center"><button class="link-btn" data-a="trainUndo"' + (e.rounds.length || cam.length ? '' : ' disabled') + '>' + icon('undo') + ' Rückgängig</button></div></div>';
     return stageWrap(D.TrainingModes.bobs27.title, inner);
   }
 

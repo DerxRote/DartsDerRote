@@ -62,6 +62,9 @@ Keine Bilder verlassen das Gerät. Die Kalibrierpunkte stehen im Freunde-Bereich
 Tests (ohne Kamera, mit simulierter Scheibe):
 
 ```
+node tests/camera-geometry.js    # Feldbestimmung und Kalibrier-Mathematik nachrechnen
 node tests/camera-sim.js 10      # Erkennungsquote für verschiedene Kamera-Positionen
-node tests/camera-e2e.js         # Ablauf im Browser (Playwright/Chromium): Kalibrieren, 3 Darts, Pfeile ziehen
+node tests/camera-sim.js ablauf  # Sonderfälle: Pfeil fällt heraus, Person vor der Scheibe, Ziehen
+node tests/camera-modes.js       # Eintragen in allen Spiel- und Trainingsmodi inkl. Rückgängig (Browser)
+node tests/camera-e2e.js         # Ablauf im Browser: Kalibrieren, Werfen, Ziehen, Korrigieren, Kamera aus
 ```

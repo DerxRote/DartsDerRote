@@ -113,11 +113,26 @@ const init = `
   await page.evaluate(() => window.__sim.setDarts([{ x: 0.0, y: -0.97, tx: 0, ty: 0.15, k: 3 }])); // D3
   await page.waitForTimeout(2200);
   const slotsP2 = await page.evaluate(() => Array.from(document.querySelectorAll('.slots .slot')).map((s) => s.textContent).join(','));
+  // Falsch erkannt? Rückgängig, dann per Hand richtig eintragen – Kamera muss danach weiterzählen
+  await page.click('[data-a="undo"]'); await page.waitForTimeout(300);
+  const afterUndo = await page.evaluate(() => ({ slots: Array.from(document.querySelectorAll('.slots .slot')).map((s) => s.textContent).join(','), status: window.DartCam.status }));
+  await page.click('[data-a="mult"][data-v="2"]'); await page.click('[data-a="dart"][data-v="3"]'); await page.waitForTimeout(300);
+  await page.evaluate(() => window.__sim.setDarts([{ x: 0.0, y: -0.97, tx: 0, ty: 0.15, k: 3 }, { x: 0.45, y: -0.1, tx: 0, ty: 0.15, k: 0 }])); // + 10
+  await page.waitForTimeout(2200);
+  const afterManual = await page.evaluate(() => Array.from(document.querySelectorAll('.slots .slot')).map((s) => s.textContent).join(','));
+  // Ein Pfeil fällt heraus: darf nichts eintragen
+  await page.evaluate(() => window.__sim.setDarts([{ x: 0.0, y: -0.97, tx: 0, ty: 0.15, k: 3 }]));
+  await page.waitForTimeout(2200);
+  const afterFallOut = await page.evaluate(() => Array.from(document.querySelectorAll('.slots .slot')).map((s) => s.textContent).join(','));
+  // Kamera aus über das Fenster
   await page.click('.cam-btn'); await page.waitForTimeout(400);
   await page.screenshot({ path: (process.env.SHOTS || require("os").tmpdir()) + '/5-kamera-fenster-laufend.png' });
   const rests = await page.evaluate(() => Array.from(document.querySelectorAll('.pcard .rest')).map((s) => s.textContent));
-  console.log(JSON.stringify({ results, status1, status2, slotsP2, rests, errors }, null, 1));
-  const ok = results.every((r) => r.got && r.got.s === r.truth.s && r.got.m === r.truth.m) && status1 === 'pull' && status2 === 'ready' && slotsP2.startsWith('D3') && !errors.length;
+  await page.click('[data-cam="stop"]'); await page.waitForTimeout(300);
+  const afterStop = await page.evaluate(() => ({ phase: window.DartCam.phase, tracks: document.querySelector('.cam-panel video').srcObject }));
+  console.log(JSON.stringify({ results, status1, status2, slotsP2, afterUndo, afterManual, afterFallOut, afterStop, rests, errors }, null, 1));
+  const ok = results.every((r) => r.got && r.got.s === r.truth.s && r.got.m === r.truth.m) && status1 === 'pull' && status2 === 'ready' && slotsP2.startsWith('D3') &&
+    afterUndo.slots === '–,–,–' && afterUndo.status === 'ready' && afterManual === 'D3,10,–' && afterFallOut === 'D3,10,–' && afterStop.phase === 'off' && afterStop.tracks === null && !errors.length;
   console.log(ok ? 'OK: alle Würfe richtig erkannt' : 'FEHLER: siehe oben');
   process.exitCode = ok ? 0 : 1;
   await browser.close(); server.close();
