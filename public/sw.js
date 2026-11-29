@@ -2,9 +2,9 @@
    Bei jeder Änderung an den Dateien VERSION hochzählen, damit Geräte die neue Version laden.
    /app/ (Freunde-Bereich) wird nicht vorab geladen, weil davor die Anmeldung von Cloudflare Access sitzt.
    /api/ und /cdn-cgi/ gehen immer direkt ans Netz. */
-const VERSION = 'darts-v9';
+const VERSION = 'darts-v10';
 const FILES = [
-  '/', '/css/style.css', '/fonts/fonts.css', '/js/engine.js', '/js/app.js',
+  '/', '/css/style.css', '/fonts/fonts.css', '/js/engine.js', '/js/camera.js', '/js/app.js',
   '/manifest.webmanifest', '/manifest-app.webmanifest',
   '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'
 ];

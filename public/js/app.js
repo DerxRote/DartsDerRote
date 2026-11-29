@@ -549,7 +549,7 @@
     }
 
     let h = '<div class="stage' + (setupMode ? ' setup' : '') + '">';
-    h += '<div class="stage-head"><span class="side"><button class="link-btn" data-a="quitGame">Beenden</button></span><h1>' + e.settings.startScore + ' · Leg ' + (e.legIndex + 1) + '</h1><span class="side r"></span></div>';
+    h += '<div class="stage-head"><span class="side"><button class="link-btn" data-a="quitGame">Beenden</button></span><h1>' + e.settings.startScore + ' · Leg ' + (e.legIndex + 1) + '</h1><span class="side r">' + camButton() + '</span></div>';
     h += '<div class="stage-body"><div class="stage-col info">' + board + visit + '</div><div class="stage-col pad">' + pad + '</div></div>';
 
     if (e.isFinished) {
@@ -644,7 +644,7 @@
     const pad = p.variant === 'cricket' ? cricketPad(opts) : keypad(opts);
 
     let h = '<div class="stage">';
-    h += '<div class="stage-head"><span class="side"><button class="link-btn" data-a="quitParty">Beenden</button></span><h1>' + title + '</h1><span class="side r"></span></div>';
+    h += '<div class="stage-head"><span class="side"><button class="link-btn" data-a="quitParty">Beenden</button></span><h1>' + title + '</h1><span class="side r">' + camButton() + '</span></div>';
     h += '<div class="stage-body"><div class="stage-col info">' + info + visit + '</div><div class="stage-col pad">' + pad + '</div></div>';
     if (e.isFinished) {
       h += '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + esc(e.winnerName || '') + ' gewinnt!</h2>' +
@@ -782,7 +782,7 @@
   }
 
   function stageWrap(title, inner) {
-    return '<div class="stage"><div class="stage-head"><span class="side"><button class="back" data-a="leaveTraining">' + icon('chevL') + 'Training</button></span><h1>' + esc(title) + '</h1><span class="side r"></span></div>' + inner + '</div>';
+    return '<div class="stage"><div class="stage-head"><span class="side"><button class="back" data-a="leaveTraining">' + icon('chevL') + 'Training</button></span><h1>' + esc(title) + '</h1><span class="side r">' + camButton() + '</span></div>' + inner + '</div>';
   }
 
   // ---- Rund um die Uhr
@@ -1307,6 +1307,7 @@
       if (card) sb.scrollTo({ left: card.offsetLeft - (sb.clientWidth - card.clientWidth) / 2 - sb.offsetLeft, behavior: ui.game.scrollTo ? 'smooth' : 'auto' });
       ui.game.scrollTo = false;
     }
+    if (window.DartCam) window.DartCam.sync();
   }
 
   // ================================================================ Aktionen
@@ -1359,12 +1360,9 @@
       const s = +d.v;
       const dt = s === 0 ? D.MISS : D.dart(s, ui.mult);
       ui.mult = 1;
-      buzz();
-      if (ui.game) { ui.game.engine.throwDart(dt); afterGameChange(); }
-      else if (ui.party) { ui.party.engine.throwDart(dt); if (ui.party.engine.isFinished) keepAwake(false); }
-      else { const r = route(); if (r.engine) { r.engine.throwDart(dt); if (r.engine.isFinished) finishTraining(r); } }
-      render();
+      applyDart(dt);
     },
+    camera() { if (window.DartCam) window.DartCam.toggle(); },
     undo() {
       if (ui.game) { if (!ui.game.saved) { ui.game.engine.undo(); afterGameChange(); if (!ui.game.engine.isFinished) keepAwake(true); } }
       else if (ui.party) { if (!ui.party.saved) { ui.party.engine.undo(); keepAwake(true); } }
@@ -1425,13 +1423,17 @@
       render();
     },
     clockUndoFinished() { const r = route(); r.engine.undo(); deleteTrainingRecord(r); render(); },
-    trainUndo() { const r = route(); r.engine.undo(); render(); },
+    trainUndo() {
+      const r = route();
+      if (r.camHits && r.camHits.length) r.camHits.pop(); else r.engine.undo(); // Bob's 27: erst von der Kamera erkannte Darts der Runde zurücknehmen
+      render();
+    },
     trainUndoFinished() { const r = route(); r.engine.undo(); deleteTrainingRecord(r); render(); },
     restartTraining() { const r = route(); r.engine = r.v === 'jdc' ? new D.JdcEngine() : new D.HalveItEngine(); r.saved = false; r.recordId = null; ui.mult = 1; window.scrollTo(0, 0); render(); },
     jdcDouble(d) { const r = route(); r.engine.recordDouble(d.v === '1'); buzz(); if (r.engine.isFinished) finishTraining(r); render(); },
     startBobs() { const r = route(); r.engine = new D.BobsEngine(); r.saved = false; r.recordId = null; render(); },
     bobsHits(d) {
-      const r = route(); r.engine.record(+d.v); buzz();
+      const r = route(); r.camHits = []; r.engine.record(+d.v); buzz();
       const e = r.engine;
       if (e.isFinished && !r.saved) {
         saveTraining(r, { mode: 'bobs27', score: e.score, hits: e.totalHits, attempts: e.rounds.length * 3, dartsThrown: e.rounds.length * 3, detail: e.survived ? 'Alle Runden geschafft' : 'Ausgeschieden in Runde ' + e.rounds.length });
@@ -1503,6 +1505,82 @@
       importText(text);
     }
   };
+
+  /** Einen Dart eintragen – vom Tastenfeld oder von der Kamera. */
+  function applyDart(dt) {
+    buzz();
+    if (ui.game) { ui.game.engine.throwDart(dt); afterGameChange(); }
+    else if (ui.party) { ui.party.engine.throwDart(dt); if (ui.party.engine.isFinished) keepAwake(false); }
+    else { const r = route(); if (r.engine) { r.engine.throwDart(dt); if (r.engine.isFinished) finishTraining(r); } }
+    render();
+  }
+
+  // ================================================================ Kamera-Zählung (js/camera.js)
+
+  const camButton = () => window.DartCam ? window.DartCam.buttonHtml() : '';
+  const camDart = (sc) => sc.s === 0 ? D.MISS : D.dart(sc.s, sc.m);
+  let camKeys = new WeakMap(), camKeyN = 0;
+  const camKey = (o) => { if (!camKeys.has(o)) camKeys.set(o, ++camKeyN); return camKeys.get(o); };
+
+  /** Wohin ein von der Kamera erkannter Dart gehört. null = gerade nichts einzutragen (Kamera pausiert). */
+  function camTarget() {
+    if (ui.dialog) return null;
+    if (ui.game) {
+      const g = ui.game, e = g.engine;
+      if (g.summary || g.picking || g.confirmQuit || e.isFinished) return null;
+      return { key: camKey(g), count: () => e.log.length, visitLen: () => e.currentDarts.length,
+        apply: (sc) => { applyDart(camDart(sc)); return null; } };
+    }
+    if (ui.party) {
+      const p = ui.party, e = p.engine;
+      if (p.summary || p.confirmQuit || e.isFinished) return null;
+      return { key: camKey(p), count: () => e.log.length, visitLen: () => e.visit.length,
+        apply: (sc) => { applyDart(camDart(sc)); return null; } };
+    }
+    if (ui.tab !== 'training') return null;
+    const r = route(), e = r.engine;
+    if (!e || e.isFinished) return null;
+    const key = camKey(e);
+    if (r.v === 'checkout' || r.v === 'halveIt') {
+      return { key: key, count: () => e.log.length, visitLen: () => (r.v === 'checkout' ? e.visitDarts : e.visit).length,
+        apply: (sc) => { applyDart(camDart(sc)); return null; } };
+    }
+    if (r.v === 'jdc') {
+      return { key: key, count: () => e.log.length, visitLen: () => e.step.kind === 'shanghai' ? e.visit.length : null,
+        apply: (sc) => {
+          const st = e.step;
+          if (st.kind === 'shanghai') { applyDart(camDart(sc)); return null; }
+          const hit = sc.m === 2 && sc.s === st.n;
+          A.jdcDouble({ v: hit ? '1' : '0' });
+          return D.label(camDart(sc)) + (hit ? ' – Treffer' : ' – daneben');
+        } };
+    }
+    if (r.v === 'clock') {
+      return { key: key, count: () => e.log.length, visitLen: () => e.log.length % 3,
+        apply: (sc) => {
+          const t = e.currentTarget, v = prefs.clockVariant;
+          const hit = t === 25 ? (sc.s === 25 && (v !== 'double' || sc.m === 2))
+            : sc.s === t && (v === 'single' || (v === 'double' ? sc.m === 2 : sc.m === 3));
+          A.clockHit({ v: hit ? '1' : '0' });
+          return D.label(camDart(sc)) + (hit ? ' – Treffer' : ' – daneben');
+        } };
+    }
+    if (r.v === 'bobs') {
+      if (!r.camHits) r.camHits = [];
+      return { key: key, count: () => e.rounds.length * 3 + r.camHits.length, visitLen: () => r.camHits.length,
+        apply: (sc) => {
+          const t = e.currentTarget, hit = sc.m === 2 && sc.s === t;
+          r.camHits.push(hit);
+          const n = r.camHits.filter(Boolean).length, k = r.camHits.length;
+          const text = D.label(camDart(sc)) + (hit ? ' – Treffer' : ' – daneben') + ' (' + k + '/3)';
+          if (k >= 3) { r.camHits = []; A.bobsHits({ v: n }); } else render();
+          return text;
+        } };
+    }
+    return null;
+  }
+
+  if (window.DartCam) window.DartCam.attach({ target: camTarget, toast: toast, label: (sc) => D.label(camDart(sc)) });
 
   function finishTraining(r) {
     const e = r.engine;
