@@ -127,11 +127,15 @@ const init = `
   // Kamera aus über das Fenster
   await page.click('.cam-btn'); await page.waitForTimeout(400);
   await page.screenshot({ path: (process.env.SHOTS || require("os").tmpdir()) + '/5-kamera-fenster-laufend.png' });
+  await page.click('[data-cam="diag"]'); await page.waitForTimeout(600);
+  const diag = await page.evaluate(() => { const d = document.querySelector('.cam-diag'); return d && !d.hidden ? d.textContent : ''; });
+  await page.screenshot({ path: (process.env.SHOTS || require("os").tmpdir()) + '/6-diagnose.png' });
+  await page.click('[data-cam="diag"]');
   const rests = await page.evaluate(() => Array.from(document.querySelectorAll('.pcard .rest')).map((s) => s.textContent));
   await page.click('[data-cam="stop"]'); await page.waitForTimeout(300);
   const afterStop = await page.evaluate(() => ({ phase: window.DartCam.phase, tracks: document.querySelector('.cam-panel video').srcObject }));
-  console.log(JSON.stringify({ results, status1, status2, slotsP2, afterUndo, afterManual, afterFallOut, afterStop, rests, errors }, null, 1));
-  const ok = results.every((r) => r.got && r.got.s === r.truth.s && r.got.m === r.truth.m) && status1 === 'pull' && status2 === 'ready' && slotsP2.startsWith('D3') &&
+  console.log(JSON.stringify({ diag, results, status1, status2, slotsP2, afterUndo, afterManual, afterFallOut, afterStop, rests, errors }, null, 1));
+  const ok = /Rauschen/.test(diag) && results.every((r) => r.got && r.got.s === r.truth.s && r.got.m === r.truth.m) && status1 === 'pull' && status2 === 'ready' && slotsP2.startsWith('D3') &&
     afterUndo.slots === '–,–,–' && afterUndo.status === 'ready' && afterManual === 'D3,10,–' && afterFallOut === 'D3,10,–' && afterStop.phase === 'off' && afterStop.tracks === null && !errors.length;
   console.log(ok ? 'OK: alle Würfe richtig erkannt' : 'FEHLER: siehe oben');
   process.exitCode = ok ? 0 : 1;

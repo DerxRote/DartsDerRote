@@ -138,13 +138,15 @@ function run(opts) {
   const roi = C.roiFor(Hv, W, H, 560);
   const camEst = C.estimateCamera(Hv, W, H, process.env.FOCAL ? +process.env.FOCAL : undefined);
   const det = new C.Detector(roi.w, roi.h, roi.H, { foot: opts.noModel ? null : camEst && camEst.foot, height: camEst && camEst.height });
+  det.keepBin = true;
   if (process.env.VERBOSE) console.log('cam', JSON.stringify(camEst), 'true', cam.pos.map((x) => x.toFixed(2)));
   let ok = 0, okSeg = 0, total = 0, missed = 0, errSum = 0; const bias = [0, 0];
   const fails = [];
+  let lastFrame = null;
   const frame = (darts) => {
     const img = Float32Array.from(board);
     darts.forEach((d) => drawDart(img, cam, d, opts.shadow));
-    return crop(img, roi, 1 + gauss() * 0.004, opts.noise);
+    return (lastFrame = crop(img, roi, 1 + gauss() * 0.004, opts.noise));
   };
   for (let i = 0; i < 6; i++) det.feed(frame([]));
   let k = 0;
@@ -167,8 +169,8 @@ function run(opts) {
       else {
         fails.push({ truth: truth, got: got.score, errMm: err.toFixed(1), method: got.method });
         if (process.env.DUMP && err > 20) {
-          const img = Uint8ClampedArray.from(det.ref);
-          for (let i = 0; i < det.bin.length; i++) if (det.bin[i]) { img[i * 4] = 255; img[i * 4 + 1] = 0; img[i * 4 + 2] = 255; }
+          const img = Uint8ClampedArray.from(lastFrame), bb = det.evalBin || det.bin;
+          for (let i = 0; i < bb.length; i++) if (bb[i]) { img[i * 4] = 255; img[i * 4 + 1] = 0; img[i * 4 + 2] = 255; }
           const mark = (x, y, c) => { for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const i = ((Math.round(y) + dy) * roi.w + Math.round(x) + dx) * 4; if (i >= 0 && i < img.length) { img[i] = c[0]; img[i + 1] = c[1]; img[i + 2] = c[2]; } } };
           mark(got.x, got.y, [255, 255, 0]);
           const tq = C.project(roi.H, d.x, d.y); mark(tq[0], tq[1], [0, 255, 255]);

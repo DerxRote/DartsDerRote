@@ -135,20 +135,27 @@
   // ================================================================ Bildverarbeitung
 
   const DEFAULTS = {
-    diff: 30,          // Helligkeitsunterschied (0–255, stärkster Farbkanal), ab dem ein Pixel als „verändert“ gilt
-    stableFrames: 3,   // so viele ruhige Bilder hintereinander, bevor ausgewertet wird
-    minDart: 0.0012,   // kleinster Pfeil-Fleck, Anteil an (Scheibenradius in Pixeln)²
+    stableFrames: 2,   // so viele ruhige Bilder hintereinander, bevor ausgewertet wird
+    minDart: 0.0016,   // kleinster Pfeil (Pixel), Anteil an (Scheibenradius in Pixeln)²
     maxDart: 0.3,      // größer = Hand/Person/Licht, kein Pfeil
-    motion: 0.0006,    // Unruhe zwischen zwei Bildern, ab der „Bewegung“ gilt
+    motion: 0.004,     // Unruhe zwischen zwei Bildern, ab der „Bewegung“ gilt (Rauschen bleibt deutlich darunter)
     maskRadius: 1.22,  // ausgewertet wird nur die Scheibe plus etwas Rand (für „daneben“)
-    blockedRebase: 25  // so viele ruhige, aber stark veränderte Bilder → Bild gilt als neu (z. B. Licht an)
+    blockedEvals: 4,   // so oft hintereinander „stark verändert, aber ruhig“ → Bild gilt als neu (z. B. Licht an)
+    maxShift: 3,       // so viele Pixel darf das ganze Bild verrutschen (Stativ angestoßen, Bildstabilisierung)
+    minWidthMm: 1.2,   // dünner ist kein Pfeil, sondern z. B. ein flimmernder Draht
+    minLengthMm: 12
   };
 
   /**
-   * Erkennt neue Pfeile in einer Bildfolge.
-   * @param {number} w Breite des Ausschnitts (Pixel)
-   * @param {number} h Höhe
-   * @param {number[]} Hroi Homographie Scheibe → Ausschnitt
+   * Erkennt neue Pfeile in einer Bildfolge (RGBA-Ausschnitt um die Scheibe).
+   * Robust gegen das, was echte Handykameras tun:
+   * - Rauschen: Bilder werden geglättet, die Schwelle passt sich dem gemessenen Rauschen an,
+   *   verglichen wird der Mittelwert aus zwei ruhigen Bildern.
+   * - Mini-Wackler/Bildstabilisierung: Das ganze Bild darf um einige Pixel verrutschen (wird gesucht),
+   *   und jedes Pixel darf mit seinen Nachbarn verglichen werden (halbe Pixel, Kanten).
+   * - Belichtung und Weißabgleich: Helligkeit wird je Farbkanal angeglichen.
+   * - Zufällige Flecken: Ein Pfeil muss lang und breit genug sein, zur Blickrichtung der Kamera
+   *   passen und in zwei Bildern hintereinander an derselben Stelle erscheinen.
    */
   class Detector {
     constructor(w, h, Hroi, opts) {
@@ -158,232 +165,459 @@
       let rs = 0;
       for (const p of CAL_BOARD) { const q = project(Hroi, p[0], p[1]); rs += Math.hypot(q[0] - c[0], q[1] - c[1]); }
       this.rpx = rs / 4;
+      this.mmPx = 170 / this.rpx;
       const a = this.rpx * this.rpx;
-      this.minDart = Math.max(12, this.o.minDart * a);
+      this.minDart = Math.max(14, this.o.minDart * a);
       this.maxDart = this.o.maxDart * a;
-      this.motionPx = Math.max(8, this.o.motion * a);
+      this.motionPx = Math.max(25, this.o.motion * a);
       this.cam = cameraDirection(Hroi);
-      // Fußpunkt der Kamera auf der Scheibenebene (Scheiben-Koordinaten), falls bekannt und die Kamera schräg steht
-      this.foot = this.o.foot && Math.hypot(this.o.foot[0], this.o.foot[1]) > 1.2 ? this.o.foot : null;
-      // Maske: nur Pixel, die auf der Scheibe (plus Rand) liegen
+      this.foot = this.o.foot || null; // auch bei fast frontaler Kamera: die Richtung zur Kamera hilft trotzdem, die Spitze zu finden
+      const Hi = this.Hinv, mr2 = this.o.maskRadius * this.o.maskRadius, m = this.o.maxShift + 1;
       this.mask = new Uint8Array(w * h);
-      const Hi = this.Hinv, mr2 = this.o.maskRadius * this.o.maskRadius;
-      let idx = [];
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const idx = [];
+      for (let y = m; y < h - m; y++) for (let x = m; x < w - m; x++) {
         const q = project(Hi, x + 0.5, y + 0.5);
         if (q[0] * q[0] + q[1] * q[1] <= mr2) { this.mask[y * w + x] = 1; idx.push(y * w + x); }
       }
       this.idx = Int32Array.from(idx);
-      this.sample = this.idx.filter((v, i) => i % 7 === 0);
+      this.sample = this.idx.filter((v, i) => i % 5 === 0);
+      this.grid = this.idx.filter((v) => (v % w) % 3 === 0 && ((v / w) | 0) % 3 === 0);
       this.bin = new Uint8Array(w * h);
+      this.tmp = new Uint16Array(w * h);
       this.reset();
     }
 
     reset() {
-      this.hasRef = false; this.refMean = 0; this.prev = null; this.prevMean = 0;
-      this.empty = null; this.emptyMean = 0; this.since = 0;
-      this.stable = 0; this.moved = false; this.state = 'armed'; this.blocked = 0;
-      this.last = null;
+      this.cur = null; this.prev = null; this.ref = null; this.empty = null;
+      this.hasRef = false; this.stable = 0; this.state = 'armed'; this.blocked = 0; this.unclear = 0;
+      this.since = 0; this.pending = null; this.last = null;
+      this.noise = 3; this.T = 24;
+      this.stats = { motion: 0, changed: 0, shift: [0, 0], T: 24, noise: 3, blob: 0, reason: '' };
     }
 
-    mean(d) {
-      let s = 0;
-      const smp = this.sample;
-      for (let i = 0; i < smp.length; i++) { const p = smp[i] * 4; s += d[p] + d[p + 1] + d[p + 2]; }
-      return s / (smp.length * 3 || 1);
+    /** 3×3-Mittel einer Ebene (src → dst) */
+    blur(src, dst) {
+      const w = this.w, h = this.h, t = this.tmp;
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        t[row] = src[row] * 2 + src[row + 1];
+        for (let x = 1; x < w - 1; x++) t[row + x] = src[row + x - 1] + src[row + x] + src[row + x + 1];
+        t[row + w - 1] = src[row + w - 2] + src[row + w - 1] * 2;
+      }
+      for (let y = 0; y < h; y++) {
+        const u = (y > 0 ? y - 1 : y) * w, m = y * w, dn = (y < h - 1 ? y + 1 : y) * w;
+        for (let x = 0; x < w; x++) dst[m + x] = (t[u + x] + t[m + x] + t[dn + x]) / 9 + 0.5;
+      }
+      return dst;
+    }
+    /** Pro Bild nur die geglättete Helligkeit (für die Bewegungsprüfung); Farben erst bei Bedarf. */
+    prep(d) {
+      const n = this.w * this.h, L = this.lraw || (this.lraw = new Uint8Array(n));
+      for (let i = 0, j = 0; i < n; i++, j += 4) L[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+      return { l: this.blur(L, new Uint8Array(n)), d: d };
+    }
+    /**
+     * Mittel aus zwei ruhigen Bildern: Farbkanäle ungeglättet (R, G, B – für die dünne Spitze)
+     * und geglättet (r, g, b, l – gegen Rauschen).
+     */
+    avg(a, b) {
+      const n = this.w * this.h, A = a.d, B = (b || a).d;
+      const o = { R: new Uint8Array(n), G: new Uint8Array(n), B: new Uint8Array(n), r: new Uint8Array(n), g: new Uint8Array(n), b: new Uint8Array(n), l: new Uint8Array(n) };
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        o.R[i] = (A[j] + B[j] + 1) >> 1; o.G[i] = (A[j + 1] + B[j + 1] + 1) >> 1; o.B[i] = (A[j + 2] + B[j + 2] + 1) >> 1;
+      }
+      this.blur(o.R, o.r); this.blur(o.G, o.g); this.blur(o.B, o.b);
+      for (let i = 0; i < n; i++) o.l[i] = (o.r[i] * 77 + o.g[i] * 150 + o.b[i] * 29) >> 8;
+      return o;
     }
 
-    /** Zählt veränderte Pixel zwischen a und b (mit Helligkeitsausgleich off); schreibt optional in this.bin. */
-    changed(a, b, off, write) {
-      const T = this.o.diff, idx = this.idx, bin = this.bin;
+    /** Helligkeitsausgleich je Kanal: Faktor, mit dem a an b angeglichen wird (Median der Verhältnisse). */
+    gains(a, b) {
+      const g = [];
+      for (const k of ['r', 'g', 'b']) {
+        const A = a[k], B = b[k], rs = [];
+        for (let j = 0; j < this.sample.length; j += 3) { const i = this.sample[j]; if (A[i] > 25 && B[i] > 25) rs.push(B[i] / A[i]); }
+        rs.sort((x, y) => x - y);
+        g.push(rs.length ? Math.max(0.6, Math.min(1.6, rs[rs.length >> 1])) : 1);
+      }
+      return g;
+    }
+
+    /** Wie weit ist das ganze Bild a gegenüber b verrutscht? (ganze Pixel, Helligkeit) */
+    shiftOf(a, b, gl, maxShift) {
+      const w = this.w, A = a.l, B = b.l, G = this.grid, M = maxShift || this.o.maxShift;
+      let best = [0, 0], bestS = Infinity, s0 = 0;
+      for (let dy = -M; dy <= M; dy++) for (let dx = -M; dx <= M; dx++) {
+        let s = 0;
+        const off = dy * w + dx;
+        for (let k = 0; k < G.length; k++) { const i = G[k]; s += Math.abs(A[i] * gl - B[i + off]); }
+        if (dx === 0 && dy === 0) s0 = s;
+        if (s < bestS) { bestS = s; best = [dx, dy]; }
+      }
+      return bestS < s0 * 0.93 ? best : [0, 0];
+    }
+
+    /**
+     * Veränderte Pixel von a gegenüber b. Ein Pixel gilt nur als verändert, wenn es um mehr als T
+     * außerhalb der Spanne seiner 3×3-Nachbarn in b (nach Verschiebung sh) liegt – in einem Farbkanal.
+     * Ergebnis in this.bin, Rückgabe = Anzahl.
+     */
+    diff(a, b, g, sh, T, lumOnly) {
+      const w = this.w, idx = this.idx, bin = this.bin, off = sh[1] * w + sh[0];
+      bin.fill(0);
+      const ks = lumOnly ? ['l'] : ['r', 'g', 'b'];
+      const gs = lumOnly ? [(g[0] * 77 + g[1] * 150 + g[2] * 29) / 256] : g;
       let n = 0;
-      if (write) bin.fill(0);
       for (let k = 0; k < idx.length; k++) {
-        const i = idx[k], p = i * 4;
-        const d0 = Math.abs(a[p] + off - b[p]), d1 = Math.abs(a[p + 1] + off - b[p + 1]), d2 = Math.abs(a[p + 2] + off - b[p + 2]);
-        if (d0 > T || d1 > T || d2 > T) {
-          // Schatten ausblenden: gleiche Farbe, nur dunkler (alle Kanäle um denselben Faktor)
-          if (write && this.o.shadows !== false) {
-            const c0 = a[p] + off, c1 = a[p + 1] + off, c2 = a[p + 2] + off;
-            const k = (c0 + c1 + c2) / (b[p] + b[p + 1] + b[p + 2] + 1);
-            if (k > 0.55 && k < 0.94 && Math.abs(c0 - k * b[p]) < 10 && Math.abs(c1 - k * b[p + 1]) < 10 && Math.abs(c2 - k * b[p + 2]) < 10) continue;
-          }
-          n++; if (write) bin[i] = 1;
+        const i = idx[k], j = i + off;
+        let hit = false;
+        for (let c = 0; c < ks.length && !hit; c++) {
+          const A = a[ks[c]], B = b[ks[c]], v = A[i] * gs[c];
+          if (Math.abs(v - B[j]) <= T) continue;
+          // Spanne der 3×3-Nachbarn: liegt der Wert dazwischen, ist es nur eine Kante, die sich um
+          // weniger als ein Pixel verschoben hat (Wackeln), kein neuer Gegenstand
+          let lo = B[j], hi = B[j];
+          const n8 = [j - 1, j + 1, j - w, j + w, j - w - 1, j - w + 1, j + w - 1, j + w + 1];
+          for (let q = 0; q < 8; q++) { const e = B[n8[q]]; if (e < lo) lo = e; else if (e > hi) hi = e; }
+          if (v - hi > T || lo - v > T) hit = true;
         }
+        // Schatten nicht zählen. Geglättet sieht aber auch eine dünne graue Spitze auf hellem Feld wie Schatten aus,
+        // deshalb zusätzlich ungeglättet prüfen: nur wenn beides nach Schatten aussieht, ist es einer.
+        if (hit && !lumOnly && this.isShadow(a, b, g, i, j) && this.isShadow(a, b, g, i, j, true)) hit = false;
+        if (hit) { bin[i] = 1; n++; }
       }
       return n;
     }
 
-    setReference(d, m) {
-      if (!this.ref || this.ref.length !== d.length) this.ref = new Uint8ClampedArray(d.length);
-      this.ref.set(d); this.refMean = m; this.hasRef = true; this.blocked = 0;
-    }
-    /** Bild der leeren Scheibe (nach dem Start bzw. nach dem Pfeile-Ziehen). Damit lässt sich ein gezogener
-        Pfeil von einem neuen unterscheiden: Wo ein Pfeil verschwindet, sieht es danach wieder aus wie leer. */
-    setEmpty(d, m) {
-      if (!this.empty || this.empty.length !== d.length) this.empty = new Uint8ClampedArray(d.length);
-      this.empty.set(d); this.emptyMean = m; this.since = 0;
-    }
-    /** Anteil der veränderten Pixel (this.bin), die jetzt wieder wie die leere Scheibe aussehen. */
-    backToEmpty(d, m) {
-      if (!this.empty) return 0;
-      const T = this.o.diff, off = this.emptyMean - m, idx = this.idx, bin = this.bin, e = this.empty;
-      let all = 0, same = 0;
-      for (let k = 0; k < idx.length; k++) {
-        const i = idx[k];
-        if (!bin[i]) continue;
-        all++;
-        const p = i * 4;
-        if (Math.abs(d[p] + off - e[p]) <= T && Math.abs(d[p + 1] + off - e[p + 1]) <= T && Math.abs(d[p + 2] + off - e[p + 2]) <= T) same++;
+    /** Schatten: gleiche Farbe wie vorher, nur gleichmäßig dunkler (alle Kanäle um denselben Faktor). */
+    isShadow(a, b, g, i, j, raw) {
+      const r = (raw ? a.R : a.r)[i] * g[0], gg = (raw ? a.G : a.g)[i] * g[1], bb = (raw ? a.B : a.b)[i] * g[2];
+      const R = (raw ? b.R : b.r)[j], G = (raw ? b.G : b.g)[j], B = (raw ? b.B : b.b)[j];
+      let k = (r + gg + bb) / (R + G + B + 1);
+      // auch umgekehrt: Schatten war im Vergleichsbild und ist jetzt weg (Bild gleichmäßig heller)
+      if (k > 1.05 && k < 2.2) {
+        const k2 = (R + G + B) / (r + gg + bb + 1), tol2 = 8 + 0.06 * Math.max(r, gg, bb);
+        return Math.abs(R - k2 * r) < tol2 && Math.abs(G - k2 * gg) < tol2 && Math.abs(B - k2 * bb) < tol2;
       }
-      return all ? same / all : 0;
+      if (k < 0.45 || k > 0.95) return false;
+      // ungeglättet strenger: Mischpixel einer grauen Spitze auf cremefarbenem Feld sehen fast wie Schatten aus,
+      // haben aber nicht dasselbe Farbverhältnis
+      const tol = raw ? 6 + 0.035 * Math.max(R, G, B) : 8 + 0.06 * Math.max(R, G, B);
+      return Math.abs(r - k * R) < tol && Math.abs(gg - k * G) < tol && Math.abs(bb - k * B) < tol;
     }
 
-    /** Pfeile wurden gezogen (oder neu anfangen): nächstes ruhiges Bild wird das neue Vergleichsbild. */
-    rebaseSoon(boardEmpty) { this.hasRef = false; this.state = 'armed'; this.blocked = 0; if (boardEmpty) this.since = 0; }
-    waitForPull() { this.state = 'waitPull'; this.moved = false; }
+    /** Einzelne verstreute Pixel entfernen (braucht ≥ 2 veränderte Nachbarn), Rest zählen. */
+    clean() {
+      const w = this.w, src = this.bin, out = new Uint8Array(src.length);
+      let n = 0;
+      const idx = this.idx;
+      for (let k = 0; k < idx.length; k++) {
+        const i = idx[k];
+        if (!src[i]) continue;
+        const s = src[i - 1] + src[i + 1] + src[i - w] + src[i + w] + src[i - w - 1] + src[i - w + 1] + src[i + w - 1] + src[i + w + 1];
+        if (s >= 2) { out[i] = 1; n++; }
+      }
+      this.bin = out;
+      return n;
+    }
+
+    /** Rauschen schätzen (mittlere Abweichung zweier ruhiger Bilder) und Schwelle daraus ableiten. */
+    learnNoise(a, b) {
+      const S = this.sample, A = a.l, B = b.l, hist = new Uint32Array(256);
+      for (let k = 0; k < S.length; k++) hist[Math.abs(A[S[k]] - B[S[k]])]++;
+      let acc = 0, med = 0;
+      for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= S.length / 2) { med = v; break; } }
+      this.noise = this.noise * 0.8 + Math.max(0.5, med) * 0.2;
+      this.T = Math.max(16, Math.min(48, 10 + 5 * this.noise));
+    }
+
+    setReference(p) { this.ref = p; this.hasRef = true; this.blocked = 0; }
+    setEmpty(p) { this.empty = p; this.since = 0; }
+    rebaseSoon(boardEmpty) { this.hasRef = false; this.state = 'armed'; this.blocked = 0; this.pending = null; if (boardEmpty) this.since = 0; }
+    waitForPull() { this.state = 'waitPull'; this.pending = null; }
     resume() { if (this.state === 'waitPull') this.state = 'armed'; }
 
     /**
-     * Ein neues Bild (RGBA, w×h). Gibt ein Ereignis zurück oder null:
-     * {type:'ready'} erstes Vergleichsbild, {type:'dart', x, y, board:[bx,by], score, n},
-     * {type:'pulled'} Pfeile gezogen, {type:'blocked'} etwas verdeckt die Scheibe, {type:'rebased'} Bild hat sich stark verändert.
+     * Ein neues Bild (RGBA, w×h). Ereignisse: {type:'ready'}, {type:'motion'}, {type:'dart', x, y, board, score},
+     * {type:'pulled'}, {type:'removed'}, {type:'blocked'}, {type:'rebased'}; sonst null.
      */
     feed(d) {
-      const m = this.mean(d);
-      let motion = 0;
-      if (this.prev) motion = this.changed(d, this.prev, this.prevMean - m, false);
-      if (!this.prev || this.prev.length !== d.length) this.prev = new Uint8ClampedArray(d.length);
-      this.prev.set(d); this.prevMean = m;
-      if (motion > this.motionPx) { this.stable = 0; this.moved = true; return { type: 'motion', n: motion }; }
+      const p = this.prep(d);
+      this.prev = this.cur; this.cur = p;
+      if (!this.prev) return null;
+      // Bewegung zwischen zwei Bildern (nur Helligkeit, mit Nachbar-Toleranz und Entrauschen)
+      const gm = [1, 1, 1];
+      // Handy zittert minimal (Stativ, Bildstabilisierung): ganze Pixel Versatz vorher ausgleichen
+      const msh = this.shiftOf(p, this.prev, 1, 2);
+      this.diff(p, this.prev, gm, msh, this.T * 1.15, true);
+      let motion = this.clean();
+      // Feine helle Linien (Ziffern, Drähte) flackern bei kleinsten Wacklern an einzelnen Stellen.
+      // Echte Bewegung (Hand, zitternder Pfeil) ist dagegen ein zusammenhängender Fleck: nur solche zählen.
+      if (motion > this.motionPx) motion = this.components().reduce((s, c) => s + (c.n >= 12 ? c.n : 0), 0);
+      this.stats.motion = motion;
+      if (motion > this.motionPx) { this.stable = 0; if (motion > this.motionPx * 3) this.pending = null; return { type: 'motion', n: motion }; }
+      this.learnNoise(p, this.prev);
+      this.stats.T = this.T; this.stats.noise = this.noise;
       this.stable++;
       if (!this.hasRef) {
         if (this.stable >= this.o.stableFrames) {
-          this.setReference(d, m); this.moved = false;
-          if (!this.empty || this.since === 0) this.setEmpty(d, m);
+          const now = this.avg(p, this.prev);
+          this.setReference(now);
+          if (!this.empty || this.since === 0) this.setEmpty(now);
           return { type: 'ready' };
         }
         return null;
       }
-      // Auswerten, sobald es nach Bewegung ruhig ist – und zur Sicherheit regelmäßig auch ohne erkannte Bewegung.
-      const due = this.stable === this.o.stableFrames || (this.stable > this.o.stableFrames && this.stable % 8 === 0);
+      const due = this.stable >= this.o.stableFrames && (this.stable <= this.o.stableFrames + 2 || this.stable % 6 === 0 || this.pending);
       if (!due) return null;
-      const n = this.changed(d, this.ref, this.refMean - m, true);
+      return this.evaluate(this.avg(p, this.prev));
+    }
+
+    evaluate(now) {
+      const g = this.gains(now, this.ref);
+      const sh = this.shiftOf(now, this.ref, (g[0] * 77 + g[1] * 150 + g[2] * 29) / 256);
+      this.stats.shift = sh;
+      this.diff(now, this.ref, g, sh, this.T, false);
+      const n = this.clean();
+      this.stats.changed = n; this.stats.blob = 0;
+      if (this.keepBin) this.evalBin = Uint8Array.from(this.bin); // für die Diagnose-Ansicht
+      const comps = this.components();
+      const total = comps.reduce((s, c) => s + c.n, 0);
 
       if (this.state === 'waitPull') {
-        // Pfeile gezogen: deutliche Änderung, aber nicht mehr so groß wie eine Person vor der Scheibe
-        if (n >= this.minDart * 1.5 && n <= this.maxDart) {
-          this.setReference(d, m); this.setEmpty(d, m); this.state = 'armed'; this.moved = false;
-          return { type: 'pulled', n: n };
-        }
+        if (total >= this.minDart * 1.5 && total <= this.maxDart) { this.setReference(now); this.setEmpty(now); this.state = 'armed'; return { type: 'pulled', n: total }; }
+        if (total < this.minDart * 0.5) this.setReference(now); // Licht nachführen, Pfeile stecken noch
         return null;
       }
-      if (n < this.minDart) {
-        // Nur Rauschen: Vergleichsbild sanft nachführen (Licht ändert sich langsam)
-        if (n < this.minDart * 0.5) { this.setReference(d, m); if (this.since === 0) this.setEmpty(d, m); }
-        this.moved = false;
+      if (total < this.minDart) {
+        this.pending = null; this.unclear = 0;
+        this.setReference(now); if (this.since === 0) this.setEmpty(now);
+        this.stats.reason = 'ruhig';
         return null;
       }
-      if (n > this.maxDart) {
+      if (total > this.maxDart) {
+        this.pending = null;
         this.blocked++;
-        if (this.blocked >= Math.ceil(this.o.blockedRebase / 8)) { this.setReference(d, m); return { type: 'rebased', n: n }; }
-        return { type: 'blocked', n: n };
+        this.stats.reason = 'verdeckt';
+        if (this.blocked >= this.o.blockedEvals) { this.setReference(now); return { type: 'rebased', n: total }; }
+        return { type: 'blocked', n: total };
       }
-      if (this.since > 0 && this.backToEmpty(d, m) > 0.6) {
-        // Ein Pfeil wurde herausgezogen (sieht wieder aus wie die leere Scheibe) – nichts eintragen
-        this.setReference(d, m); this.moved = false;
+      const cand = this.candidate(comps, now, sh);
+      if (!cand) {
+        this.pending = null;
+        this.unclear++;
+        if (this.unclear >= 3) { this.unclear = 0; this.setReference(now); if (this.since === 0) this.setEmpty(now); }
+        return null;
+      }
+      if (cand.removed) {
+        this.pending = null; this.unclear = 0;
+        this.setReference(now);
         this.since = Math.max(0, this.since - 1);
-        // Alle Pfeile auf einmal gezogen? Dann ist die Scheibe wieder leer.
-        if (this.changed(d, this.empty, this.emptyMean - m, false) < this.minDart) this.since = 0;
-        if (this.since === 0) this.setEmpty(d, m);
-        return { type: 'removed', n: n };
+        if (this.empty) {
+          this.diff(now, this.empty, this.gains(now, this.empty), [0, 0], this.T, false);
+          if (this.clean() < this.minDart) this.since = 0;
+        }
+        if (this.since === 0) this.setEmpty(now);
+        return { type: 'removed', n: total };
       }
-      const found = this.locate();
-      this.moved = false;
-      if (!found) return null;
-      this.setReference(d, m);
+      // Bestätigung: derselbe Pfeil muss im nächsten ruhigen Bild wieder an derselben Stelle sein
+      const P = this.pending;
+      if (!P || Math.hypot(P.x - cand.x, P.y - cand.y) > Math.max(6 / this.mmPx, 2.5) || cand.n < P.n * 0.5 || cand.n > P.n * 2) {
+        this.pending = cand;
+        this.stats.reason = 'prüfe';
+        return null;
+      }
+      this.pending = null; this.unclear = 0;
+      this.setReference(now);
       this.since++;
-      const b = project(this.Hinv, found.x, found.y);
-      const ev = { type: 'dart', x: found.x, y: found.y, board: b, score: scoreAt(b[0], b[1]), n: n, method: found.method };
+      const x = (P.x + cand.x) / 2, y = (P.y + cand.y) / 2;
+      const b = project(this.Hinv, x, y);
+      const ev = { type: 'dart', x: x, y: y, board: b, score: scoreAt(b[0], b[1]), n: cand.n, method: cand.method };
       this.last = ev;
+      this.stats.reason = 'Pfeil';
       return ev;
     }
 
-    /** Sucht im Unterschiedsbild den Pfeil und dessen Spitze. */
-    locate() {
-      const w = this.w, h = this.h;
-      // Einzelne Ausreißer entfernen: Pixel braucht mindestens 2 veränderte Nachbarn (auch schräg,
-      // damit die dünne Pfeilspitze nicht verschwindet, wenn sie diagonal im Bild liegt)
-      const src = this.bin, bin = new Uint8Array(w * h);
-      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        if (src[i] && (src[i - 1] + src[i + 1] + src[i - w] + src[i + w] + src[i - w - 1] + src[i - w + 1] + src[i + w - 1] + src[i + w + 1]) >= 2) bin[i] = 1;
-      }
-      // Zusammenhängende Flecken
-      const label = new Int32Array(w * h), queue = new Int32Array(w * h);
+    components() {
+      const w = this.w, h = this.h, bin = this.bin;
+      const label = this.label = new Int32Array(w * h), queue = new Int32Array(w * h);
       const comps = [];
       let id = 0;
-      for (let i = 0; i < w * h; i++) {
+      const idx = this.idx;
+      for (let k = 0; k < idx.length; k++) {
+        const i = idx[k];
         if (!bin[i] || label[i]) continue;
         id++;
         let qh = 0, qt = 0; queue[qt++] = i; label[i] = id;
-        let x0 = w, x1 = 0, y0 = h, y1 = 0;
+        let x0 = w, x1 = 0, y0 = h, y1 = 0, sx = 0, sy = 0;
         while (qh < qt) {
           const p = queue[qh++], px = p % w, py = (p / w) | 0;
+          sx += px; sy += py;
           if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
-          const nb = [p - 1, p + 1, p - w, p + w, p - w - 1, p - w + 1, p + w - 1, p + w + 1];
-          for (const q of nb) if (q >= 0 && q < w * h && bin[q] && !label[q] && Math.abs((q % w) - px) <= 1) { label[q] = id; queue[qt++] = q; }
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const q = p + dy * w + dx;
+            if ((dx || dy) && bin[q] && !label[q]) { label[q] = id; queue[qt++] = q; }
+          }
         }
-        comps.push({ id: id, n: qt, x0: x0, x1: x1, y0: y0, y1: y1 });
+        if (qt >= 4) comps.push({ id: id, n: qt, x0: x0, x1: x1, y0: y0, y1: y1, cx: sx / qt, cy: sy / qt });
       }
-      if (!comps.length) return null;
       comps.sort((a, b) => b.n - a.n);
-      const main = comps[0];
-      if (main.n < this.minDart * 0.4) return null;
+      return comps;
+    }
+
+    /** Aus den Flecken den neuen Pfeil heraussuchen und prüfen, ob er wie ein Pfeil aussieht. */
+    candidate(comps, now, sh) {
+      if (!comps.length) return null;
+      const main = comps[0], w = this.w, Hi = this.Hinv, foot = this.foot;
+      if (main.n < this.minDart * 0.35) { this.stats.reason = 'zu klein'; return null; }
       const keep = new Set([main.id]);
-      const Hi = this.Hinv, foot = this.foot;
-      if (foot) {
-        // Kamera-Modell bekannt: Alles, was aus der Scheibe ragt, liegt (auf die Scheibe zurückgerechnet)
-        // auf einer Linie, die von der Spitze aus von der Kamera wegzeigt. Teile auf dieser Linie gehören
-        // zum selben Pfeil, auch wenn ein dunkler Schaft auf schwarzem Feld eine Lücke lässt.
-        const cen = (c) => { const q = project(Hi, (c.x0 + c.x1) / 2 + 0.5, (c.y0 + c.y1) / 2 + 0.5); return [q[0] - foot[0], q[1] - foot[1]]; };
-        const m = cen(main), ml = Math.hypot(m[0], m[1]);
-        for (const c of comps.slice(1)) {
-          if (c.n < 5) break;
-          const q = cen(c), ql = Math.hypot(q[0], q[1]);
-          const ang = Math.abs(Math.atan2(m[0] * q[1] - m[1] * q[0], m[0] * q[0] + m[1] * q[1]));
-          if (ang < 0.06 + 0.4 / Math.max(ml, 1) * 0.15 && Math.abs(ql - ml) < 1.1) keep.add(c.id);
+      const bc = (c) => project(Hi, c.cx + 0.5, c.cy + 0.5);
+      const mb = bc(main);
+      for (const c of comps.slice(1)) {
+        if (c.n < 5) break;
+        const q = bc(c);
+        if (foot) {
+          // Teile auf der Linie zur Kamera gehören zum selben Pfeil (dunkler Schaft auf schwarzem Feld lässt Lücken)
+          const m = [mb[0] - foot[0], mb[1] - foot[1]], v = [q[0] - foot[0], q[1] - foot[1]];
+          const ang = Math.abs(Math.atan2(m[0] * v[1] - m[1] * v[0], m[0] * v[0] + m[1] * v[1]));
+          if (ang < 0.08 && Math.abs(Math.hypot(v[0], v[1]) - Math.hypot(m[0], m[1])) < 1.1) keep.add(c.id);
+        } else {
+          const dx = Math.max(0, main.x0 - c.x1, c.x0 - main.x1), dy = Math.max(0, main.y0 - c.y1, c.y0 - main.y1);
+          if (Math.hypot(dx, dy) <= this.rpx * 0.09) keep.add(c.id);
         }
-        // Spitze = das Ende des Pfeils, das der Kamera am nächsten ist. Richtung, in die der Rest des Pfeils
-        // verschoben erscheint: von der Kamera weg (Perspektive) plus etwas nach oben (Flights stehen meist höher).
-        const mb = project(Hi, (main.x0 + main.x1) / 2 + 0.5, (main.y0 + main.y1) / 2 + 0.5);
+      }
+      const label = this.label, xs = [], ys = [];
+      for (let k = 0; k < this.idx.length; k++) { const i = this.idx[k]; if (label[i] && keep.has(label[i])) { xs.push(i % w); ys.push((i / w) | 0); } }
+      const n = xs.length;
+      if (n < this.minDart) { this.stats.reason = 'zu klein'; return null; }
+      this.stats.blob = n;
+
+      // Gezogen statt geworfen? Dann sieht es dort jetzt wieder aus wie auf der leeren Scheibe.
+      if (this.since > 0 && this.empty) {
+        const g = this.gains(now, this.empty), E = this.empty, T = this.T;
+        let same = 0;
+        for (let k = 0; k < n; k++) {
+          const i = ys[k] * w + xs[k];
+          if (Math.abs(now.r[i] * g[0] - E.r[i]) <= T && Math.abs(now.g[i] * g[1] - E.g[i]) <= T && Math.abs(now.b[i] * g[2] - E.b[i]) <= T) same++;
+        }
+        if (same / n > 0.6) return { removed: true };
+      }
+
+      // Form prüfen: Hauptachse, Länge, Breite
+      let mx = 0, my = 0;
+      for (let k = 0; k < n; k++) { mx += xs[k]; my += ys[k]; }
+      mx /= n; my /= n;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (let k = 0; k < n; k++) { const dx = xs[k] - mx, dy = ys[k] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+      sxx /= n; syy /= n; sxy /= n;
+      const tr = sxx + syy, dt = sxx * syy - sxy * sxy;
+      const l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - dt)), l2 = Math.max(0.25, tr - l1);
+      let ux = sxy, uy = l1 - sxx;
+      if (Math.abs(ux) + Math.abs(uy) < 1e-9) { ux = sxx >= syy ? 1 : 0; uy = sxx >= syy ? 0 : 1; }
+      const ul = Math.hypot(ux, uy); ux /= ul; uy /= ul;
+      const ts = new Float32Array(n);
+      for (let k = 0; k < n; k++) ts[k] = (xs[k] - mx) * ux + (ys[k] - my) * uy;
+      const sorted = Float32Array.from(ts).sort();
+      const L = sorted[Math.floor(n * 0.98)] - sorted[Math.floor(n * 0.02)] + 1;
+      const width = n / L;
+      const Lmm = L * this.mmPx, Wmm = width * this.mmPx;
+      if (Lmm < this.o.minLengthMm && Math.sqrt(l1 / l2) > 1.5) { this.stats.reason = 'zu kurz'; return null; }
+      if (Wmm < this.o.minWidthMm) { this.stats.reason = 'zu dünn (Kante/Draht)'; return null; }
+      // Richtung: Bei schräger Kamera zeigt ein Pfeil im Bild von der Kamera weg
+      const elong = Math.sqrt(l1 / l2);
+      if (foot && elong > 3.5) {
+        const p0 = project(Hi, mx - ux * L / 3, my - uy * L / 3), p1 = project(Hi, mx + ux * L / 3, my + uy * L / 3);
+        const ax = [p1[0] - p0[0], p1[1] - p0[1]], rad = [mb[0] - foot[0], mb[1] - foot[1]];
+        const cos = Math.abs(ax[0] * rad[0] + ax[1] * rad[1]) / (Math.hypot(ax[0], ax[1]) * Math.hypot(rad[0], rad[1]) || 1);
+        if (cos < Math.cos(55 * Math.PI / 180)) { this.stats.reason = 'falsche Richtung'; return null; }
+      }
+
+      // Spitze bestimmen
+      let tip;
+      if (foot) {
+        // Alle Pixel auf die Scheibe zurückrechnen. Der Pfeil liegt dann auf einer Linie, die an der Spitze
+        // beginnt und von der Kamera weg zeigt. Erwartete Richtung d aus der Kamera-Position, gemessene aus der Form.
         const hgt = this.o.height || 5;
         let dx = (mb[0] - foot[0]) / hgt, dy = (mb[1] - foot[1]) / hgt + 0.12;
-        const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
-        const pts = [];
-        for (let i = 0; i < w * h; i++) {
-          if (!label[i] || !keep.has(label[i])) continue;
-          const x = i % w + 0.5, y = ((i / w) | 0) + 0.5, q = project(Hi, x, y);
-          pts.push([q[0] * dx + q[1] * dy, x, y]);
+        let dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+        const bx = new Float32Array(n), by = new Float32Array(n);
+        let cx = 0, cy = 0;
+        for (let k = 0; k < n; k++) { const q = project(Hi, xs[k] + 0.5, ys[k] + 0.5); bx[k] = q[0]; by[k] = q[1]; cx += q[0]; cy += q[1]; }
+        cx /= n; cy /= n;
+        // Pfeil-Linie suchen: Richtung (bis 40° neben der erwarteten) und seitliche Lage, bei der ein schmaler
+        // Streifen die meisten Pixel enthält. Spitze, Schaft und Mitte der Flights liegen auf dieser Linie,
+        // die breiten Flights oder ein Schattenrest kippen sie (anders als eine Hauptachse) nicht.
+        const band = Math.max(0.022, 1.2 * this.mmPx / 170), nb = Math.ceil(1.6 / band);
+        const hist = new Uint16Array(nb * 2 + 1);
+        const base = Math.atan2(dy, dx);
+        let best = -1, bestA = base, bestOff = 0;
+        for (let da = -40; da <= 40; da += 1.5) {
+          const a = base + da * Math.PI / 180, ex = Math.cos(a), ey = Math.sin(a);
+          hist.fill(0);
+          for (let k = 0; k < n; k++) {
+            const pp = Math.round(((bx[k] - cx) * ey - (by[k] - cy) * ex) / band);
+            if (pp >= -nb && pp <= nb) hist[pp + nb]++;
+          }
+          for (let j = 1; j < hist.length - 1; j++) {
+            const v = hist[j - 1] + hist[j] + hist[j + 1] - Math.abs(da) * 0.02; // leichte Vorliebe für die erwartete Richtung
+            if (v > best) { best = v; bestA = a; bestOff = (j - nb) * band; }
+          }
         }
-        pts.sort((a, b) => a[0] - b[0]);
-        // Die vordersten paar Pixel mitteln; einzelne Ausreißer davor überspringen
-        const skip = Math.min(2, Math.floor(pts.length * 0.01));
-        const take = pts.slice(skip, skip + Math.max(3, Math.round(pts.length * 0.015)));
-        let ax = 0, ay = 0;
-        take.forEach((p) => { ax += p[1]; ay += p[2]; });
-        return { x: ax / take.length, y: ay / take.length, method: 'model' };
+        dx = Math.cos(bestA); dy = Math.sin(bestA);
+        const pts = [];
+        for (let k = 0; k < n; k++) {
+          const ex = bx[k] - cx, ey = by[k] - cy, along = ex * dx + ey * dy, perp = Math.abs(ex * dy - ey * dx - bestOff);
+          if (perp <= band * 1.6) pts.push([along, xs[k] + 0.5, ys[k] + 0.5]);
+        }
+        if (pts.length < 3) { this.stats.reason = 'keine Achse'; return null; }
+        pts.sort((p, q) => p[0] - q[0]);
+        const skip = Math.min(2, Math.floor(pts.length * 0.01)), take = pts.slice(skip, skip + Math.max(3, Math.round(pts.length * 0.02)));
+        let tx = 0, ty = 0; take.forEach((q) => { tx += q[1]; ty += q[2]; });
+        tip = { x: tx / take.length, y: ty / take.length, method: 'model' };
+        this.dbg = { model: [tip.x, tip.y], dir: [dx, dy] };
+        // Richtung im Bild, in der es zur Spitze weitergeht
+        const tb = project(Hi, tip.x, tip.y), b0 = project(this.H, tb[0], tb[1]), b1 = project(this.H, tb[0] - dx * 0.1, tb[1] - dy * 0.1);
+        let vx = b1[0] - b0[0], vy = b1[1] - b0[1];
+        const vl = Math.hypot(vx, vy) || 1;
+        tip = this.extendTip(tip, vx / vl, vy / vl, now, sh);
+      } else {
+        tip = tipOf(xs, ys, this);
       }
-      // Ohne Kamera-Modell: Teile in der Nähe dazunehmen, dann über die Form entscheiden
-      const gap = this.rpx * 0.09;
-      for (const c of comps.slice(1)) {
-        if (c.n < 6) break;
-        const dx = Math.max(0, Math.max(main.x0 - c.x1, c.x0 - main.x1)), dy = Math.max(0, Math.max(main.y0 - c.y1, c.y0 - main.y1));
-        if (Math.hypot(dx, dy) <= gap) keep.add(c.id);
+      return { x: tip.x, y: tip.y, n: n, method: tip.method };
+    }
+
+    /**
+     * Die silberne Spitze hebt sich auf hellen Feldern kaum ab. Deshalb von der gefundenen Spitze aus
+     * entlang der Pfeilrichtung mit halber Schwelle weitersuchen, solange sich dort noch etwas verändert hat.
+     */
+    extendTip(tip, ux, uy, now, sh) {
+      const w = this.w, ref = this.ref, T = Math.max(10, this.T * 0.5), off = sh[1] * w + sh[0];
+      const g = this.gains(now, ref);
+      const maxS = Math.round(40 / this.mmPx); // bis 4 cm
+      let last = 0, gap = 0;
+      for (let s = 1; s <= maxS; s++) {
+        let hit = false;
+        for (let o = -1; o <= 1 && !hit; o++) {
+          const x = Math.round(tip.x - 0.5 + ux * s - uy * o), y = Math.round(tip.y - 0.5 + uy * s + ux * o);
+          if (x < 2 || y < 2 || x >= w - 2 || y >= this.h - 2) continue;
+          const i = y * w + x;
+          if (!this.mask[i]) continue;
+          const j = i + off;
+          let mn = Infinity;
+          for (const q of [j, j - 1, j + 1, j - w, j + w]) {
+            const dr = Math.abs(now.R[i] * g[0] - ref.R[q]), dg = Math.abs(now.G[i] * g[1] - ref.G[q]), db = Math.abs(now.B[i] * g[2] - ref.B[q]);
+            mn = Math.min(mn, Math.max(dr, dg, db));
+          }
+          // Schatten des Pfeils läuft oft genau in Verlängerung der Spitze weiter (Lampe über der Scheibe):
+          // ungeglättet prüfen, sonst sieht die dünne graue Spitze selbst wie ein Schatten aus
+          if (mn > T && !this.isShadow(now, ref, g, i, j, true)) hit = true;
+        }
+        if (hit) { last = s; gap = 0; } else if (++gap > 2) break;
       }
-      const xs = [], ys = [];
-      for (let i = 0; i < w * h; i++) if (label[i] && keep.has(label[i])) { xs.push(i % w); ys.push((i / w) | 0); }
-      return tipOf(xs, ys, this);
+      if (this.dbg) this.dbg.ext = last;
+      if (!last) return tip;
+      last = Math.max(0, last - 0.5); // letzter Treffer ist ein Mischpixel am Ende der Spitze
+      return { x: tip.x + ux * last, y: tip.y + uy * last, method: tip.method + '+spitze' };
     }
   }
 
@@ -441,7 +675,8 @@
   }
 
   /** Ausschnitt um die Scheibe im Kamerabild und Homographie Scheibe → Ausschnitt. */
-  function roiFor(Hvideo, vw, vh, maxSide) {
+  /** maxSide: größte Kantenlänge; rpx: gewünschter Scheibenradius in Pixeln (kleiner rechnen = schneller, weniger Rauschen). */
+  function roiFor(Hvideo, vw, vh, maxSide, rpx) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let k = 0; k < 48; k++) {
       const a = k / 48 * Math.PI * 2;
@@ -451,20 +686,26 @@
     x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
     x1 = Math.min(vw, Math.ceil(x1)); y1 = Math.min(vh, Math.ceil(y1));
     const sw = Math.max(16, x1 - x0), sh = Math.max(16, y1 - y0);
-    const sc = Math.min(1, maxSide / Math.max(sw, sh));
+    let sc = Math.min(1, maxSide / Math.max(sw, sh));
+    if (rpx) {
+      const c = project(Hvideo, 0, 0);
+      let rv = 0;
+      for (const p of CAL_BOARD) { const q = project(Hvideo, p[0], p[1]); rv += Math.hypot(q[0] - c[0], q[1] - c[1]) / 4; }
+      sc = Math.min(sc, rpx / rv);
+    }
     const w = Math.max(16, Math.round(sw * sc)), h = Math.max(16, Math.round(sh * sc));
     const S = [w / sw, 0, -x0 * w / sw, 0, h / sh, -y0 * h / sh, 0, 0, 1];
     return { sx: x0, sy: y0, sw: sw, sh: sh, w: w, h: h, H: compose(S, Hvideo) };
   }
 
-  const Core = { ORDER, RAD, CAL_BOARD, estimateCamera, homography, project, invert, compose, scoreAt, cameraDirection, Detector, roiFor, tipOf };
+  const ROI_MAX = 900, ROI_RPX = 210;
+  const Core = { ROI_MAX, ROI_RPX, ORDER, RAD, CAL_BOARD, estimateCamera, homography, project, invert, compose, scoreAt, cameraDirection, Detector, roiFor, tipOf };
 
   // ================================================================ Oberfläche
 
   if (typeof document === 'undefined') { root.DartCamCore = Core; return; }
 
   const STORE_KEY = 'darts.camera.v1';
-  const MAX_SIDE = 720;
   const FRAME_MS = 100;
   const IDLE_STOP_MS = 3 * 60 * 1000;
 
@@ -516,6 +757,7 @@
     p.innerHTML =
       '<div class="cam-head"><span class="cam-title">Kamera-Zählung</span><button class="link-btn" data-cam="close">Fertig</button></div>' +
       '<div class="cam-view"><video playsinline muted autoplay></video><canvas class="cam-ov"></canvas><canvas class="cam-loupe" width="128" height="128"></canvas></div>' +
+      '<div class="cam-diag" hidden></div>' +
       '<div class="cam-info" aria-live="polite"></div>' +
       '<div class="cam-actions"></div>';
     document.body.appendChild(p);
@@ -550,7 +792,8 @@
     } else if (S.phase === 'calibrating') {
       if (S.pts.length < 4) {
         const k = S.pts.length;
-        text = '<b>Schritt ' + (k + 1) + ' von 4:</b> Tippe auf die <b>Außenkante des Doppelrings bei der ' + CAL_NAMES[k] + '</b> (' + CAL_WHERE[k] + '), genau in der Mitte des Felds. Finger halten zeigt eine Lupe, Loslassen setzt den Punkt.';
+        text = '<b>Schritt ' + (k + 1) + ' von 4:</b> Tippe auf die <b>Außenkante des Doppelrings bei der ' + CAL_NAMES[k] + '</b> (' + CAL_WHERE[k] + '), genau in der Mitte des Felds. Finger halten zeigt eine Lupe, Loslassen setzt den Punkt.' +
+          (k === 0 ? '<br><span class="cam-sub">Tipp: Handy fest hinstellen oder einklemmen, schräg von der Seite (etwa 30–60°), Scheibe möglichst groß im Bild. Gleichmäßiges Licht hilft.</span>' : '');
         btns = (k ? '<button class="btn block" data-cam="undoPoint">Letzten Punkt löschen</button>' : '') + '<button class="btn block" data-cam="stop">Kamera aus</button>';
       } else {
         text = '<b>Passt das grüne Netz auf die Scheibe?</b> Wenn nicht, ziehe die vier Punkte zurecht. Zieh vor dem Start alle Pfeile aus der Scheibe. Das Handy darf sich danach nicht mehr bewegen.';
@@ -560,10 +803,28 @@
       const st = { ready: 'Bereit. Wirf einfach, die Pfeile werden eingetragen.', wait: 'Warte auf ruhiges Bild …', pull: 'Aufnahme fertig. Zieh die Pfeile, danach geht es automatisch weiter.', blocked: 'Etwas verdeckt die Scheibe.', idle: 'Pausiert: Hier gibt es gerade nichts einzutragen.' }[S.status] || '';
       text = '<b>' + esc(st) + '</b><br><span class="cam-sub">Falsch erkannt? Rückgängig tippen und richtig eingeben. Pfeile außerhalb der Scheibe oder Abpraller bitte per Hand als „Miss“ eintragen. Die Bilder bleiben auf diesem Gerät.</span>';
       btns = '<button class="btn primary block" data-cam="close">Weiterspielen</button>' +
-        '<div class="cam-row"><button class="btn" data-cam="pulled">Pfeile gezogen</button><button class="btn" data-cam="recal">Neu kalibrieren</button><button class="btn danger" data-cam="stop">Kamera aus</button></div>';
+        '<div class="cam-row"><button class="btn" data-cam="pulled">Pfeile gezogen</button><button class="btn" data-cam="recal">Neu kalibrieren</button><button class="btn danger" data-cam="stop">Kamera aus</button></div>' +
+        '<button class="link-btn cam-diag-btn" data-cam="diag">' + (S.diag ? 'Diagnose ausblenden' : 'Diagnose anzeigen') + '</button>';
     }
     info.innerHTML = text;
     act.innerHTML = btns;
+    const dg = S.panel.querySelector('.cam-diag');
+    dg.hidden = !(S.diag && S.phase === 'running');
+    if (!dg.hidden) updateDiag();
+  }
+
+  /** Diagnose: Messwerte der Erkennung, damit man (auch per Screenshot) sieht, was die Kamera „denkt“. */
+  function updateDiag() {
+    const dg = S.panel && S.panel.querySelector('.cam-diag');
+    if (!dg || dg.hidden || !S.det) return;
+    const st = S.det.stats, d = S.det;
+    const fmt = (sc) => sc ? labelOf(sc) : '–';
+    dg.innerHTML =
+      '<b>Diagnose</b> · Bild ' + d.w + '×' + d.h + ' · ' + d.mmPx.toFixed(1) + ' mm/Pixel<br>' +
+      'Rauschen ' + d.noise.toFixed(1) + ' · Schwelle ' + d.T.toFixed(0) + ' · Bewegung ' + st.motion + ' (Grenze ' + Math.round(d.motionPx) + ')<br>' +
+      'Verändert ' + st.changed + ' Pixel · Pfeil-Fleck ' + st.blob + ' (mind. ' + Math.round(d.minDart) + ') · Versatz ' + st.shift.join('/') + '<br>' +
+      'Zustand ' + ({ armed: 'wartet auf Wurf', waitPull: 'wartet aufs Ziehen' }[d.state] || d.state) + ' · Pfeile seit leer ' + d.since +
+      (S.diagReason ? ' · zuletzt: ' + esc(S.diagReason) : '') + (S.diagLast ? ' · letzter Treffer ' + esc(fmt(S.diagLast)) : '');
   }
 
   // ---- Kamera
@@ -621,12 +882,13 @@
   function startDetecting() {
     if (!S.Hv) return;
     LS.set({ vw: S.vw, vh: S.vh, pts: S.pts });
-    S.roi = roiFor(S.Hv, S.vw, S.vh, MAX_SIDE);
+    S.roi = roiFor(S.Hv, S.vw, S.vh, ROI_MAX, ROI_RPX);
     S.grab = document.createElement('canvas');
     S.grab.width = S.roi.w; S.grab.height = S.roi.h;
     S.gctx = S.grab.getContext('2d', { willReadFrequently: true });
     const est = estimateCamera(S.Hv, S.vw, S.vh);
     S.det = new Detector(S.roi.w, S.roi.h, S.roi.H, est ? { foot: est.foot, height: est.height } : null);
+    S.det.keepBin = !!S.diag;
     S.phase = 'running'; S.status = 'wait'; S.marks = [];
     S.targetKey = null; syncTarget(true);
     updatePanel(); refreshButton();
@@ -652,6 +914,13 @@
     let img;
     try { img = S.gctx.getImageData(0, 0, r.w, r.h); } catch (e) { return; }
     const ev = S.det.feed(img.data);
+    if (S.diag) {
+      if (S.det.stats.reason) S.diagReason = S.det.stats.reason;
+      if (ev && ev.type !== 'motion') S.diagReason = { ready: 'bereit', pulled: 'Pfeile gezogen', removed: 'Pfeil entfernt', blocked: 'verdeckt', rebased: 'neues Vergleichsbild', dart: 'Pfeil erkannt' }[ev.type] || S.diagReason;
+      if (ev && ev.type === 'dart') S.diagLast = ev.score;
+      S.det.stats.reason = '';
+      updateDiag();
+    }
     if (!ev) return;
     handle(ev, t);
   }
@@ -776,7 +1045,26 @@
       S.pts.forEach((p, i) => dot(g, toScreen(vr, p), CAL_NAMES[i], '#ffd24a'));
       if (S.pending) dot(g, toScreen(vr, S.pending), CAL_NAMES[S.pts.length], '#ffd24a');
     }
+    if (S.phase === 'running' && S.diag && S.det && S.det.evalBin && S.roi) drawDiag(g, vr);
     if (S.phase === 'running') S.marks.forEach((m) => dot(g, toScreen(vr, [m.x, m.y]), m.label, '#ff5a4a'));
+  }
+  /** Veränderte Pixel der letzten Auswertung pink über das Kamerabild legen */
+  function drawDiag(g, vr) {
+    const d = S.det, r = S.roi, b = d.evalBin;
+    if (!S.diagCv) S.diagCv = document.createElement('canvas');
+    const cv = S.diagCv;
+    if (cv.width !== r.w || cv.height !== r.h) { cv.width = r.w; cv.height = r.h; }
+    const c = cv.getContext('2d'), im = c.createImageData(r.w, r.h), px = im.data;
+    for (let i = 0; i < b.length; i++) if (b[i]) { px[i * 4] = 255; px[i * 4 + 1] = 40; px[i * 4 + 2] = 220; px[i * 4 + 3] = 200; }
+    c.putImageData(im, 0, 0);
+    const q = toScreen(vr, [r.sx, r.sy]);
+    g.imageSmoothingEnabled = false;
+    g.drawImage(cv, q[0], q[1], r.sw * vr.sc, r.sh * vr.sc);
+    if (d.last) {
+      // gefundene Spitze als gelber Ring (der rote Punkt mit Feldname liegt darunter)
+      const q2 = toScreen(vr, project(S.Hv, d.last.board[0], d.last.board[1]));
+      g.beginPath(); g.arc(q2[0], q2[1], 10, 0, Math.PI * 2); g.lineWidth = 2; g.strokeStyle = '#ffd24a'; g.stroke();
+    }
   }
   function dot(g, q, text, color) {
     g.beginPath(); g.arc(q[0], q[1], 6, 0, Math.PI * 2);
@@ -844,6 +1132,7 @@
     undoPoint() { S.pts.pop(); computeH(); S.zoom = null; updatePanel(); drawOverlay(); },
     recal() { S.det = null; S.phase = 'calibrating'; S.pts = []; S.Hv = null; S.zoom = null; S.marks = []; updatePanel(); refreshButton(); drawOverlay(); },
     start() { startDetecting(); showPanel(false); note('Kamera zählt mit. Tipp auf das Kamera-Symbol für Einstellungen.'); },
+    diag() { S.diag = !S.diag; if (S.det) S.det.keepBin = S.diag; updatePanel(); drawOverlay(); },
     pulled() { if (S.det) { S.det.rebaseSoon(true); S.onBoard = 0; S.marks = []; setStatus('wait'); } }
   };
 
