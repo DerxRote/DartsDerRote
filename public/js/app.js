@@ -306,7 +306,10 @@
     for (let i = 0; i < 3; i++) h += '<div class="slot">' + (i < darts.length ? esc(D.label(darts[i])) : '–') + '</div>';
     return h + '<div class="total">' + D.sum(darts) + '</div></div>';
   }
-  const checkoutHint = (darts) => darts ? '<div class="hint">' + icon('flag') + 'Finish: ' + darts.map(D.label).join(' · ') + '</div>' : '';
+  // Ohne Finish-Weg bleibt die Zeile unsichtbar stehen, damit darunter nichts nach oben/unten springt.
+  const checkoutHint = (darts) => darts
+    ? '<div class="hint">' + icon('flag') + 'Finish: ' + darts.map(D.label).join(' · ') + '</div>'
+    : '<div class="hint reserve" aria-hidden="true">' + icon('flag') + 'Finish: –</div>';
 
   function keypad(opts) {
     const m = ui.mult;
@@ -511,7 +514,8 @@
     board += '</div>';
 
     let visit = '<div class="visit"><div class="turn">' + esc(e.current.player.name) + ' ist dran</div>' + visitSlots(e.currentDarts);
-    if (!e.isFinished && !e.current.isIn) visit += '<div class="hint warn">' + icon('mastersIn') + (e.settings.inMode === 'master' ? 'Master In: Mit Doppel oder Triple beginnen' : 'Double In: Mit einem Doppel beginnen') + '</div>';
+    // Bleibt nach dem Eröffnen unsichtbar stehen, damit der Finish-Kasten und das Tastenfeld nicht springen.
+    if (e.settings.inMode === 'double' || e.settings.inMode === 'master') visit += '<div class="hint warn' + (!e.isFinished && !e.current.isIn ? '' : ' reserve') + '">' + icon('mastersIn') + (e.settings.inMode === 'master' ? 'Master In: Mit Doppel oder Triple beginnen' : 'Double In: Mit einem Doppel beginnen') + '</div>';
     visit += '<div class="msg">' + esc(e.lastMessage || '') + '</div>';
     visit += '</div>';
 
@@ -775,7 +779,7 @@
     }
     let info = '<div class="meta-row"><span>Zahl ' + (e.index + 1) + ' von ' + e.targets.length + '</span><span>' + e.successCount + ' gecheckt</span></div>' +
       '<div class="big-target">' + e.remaining + '</div>' +
-      (e.remaining !== e.currentTarget ? '<div class="big-label">Ziel: ' + e.currentTarget + '</div>' : '') +
+      '<div class="big-label' + (e.remaining !== e.currentTarget ? '' : ' reserve') + '"' + (e.remaining !== e.currentTarget ? '' : ' aria-hidden="true"') + '>Ziel: ' + e.currentTarget + '</div>' +
       '<div class="center strong">Noch ' + e.dartsLeftForTarget + ' Darts</div>' +
       '<div class="visit">' + visitSlots(e.visitDarts) + checkoutHint(e.suggestion) + '<div class="msg">' + esc(e.lastMessage || '') + '</div></div>';
     return stageWrap(D.TrainingModes.checkout.title, '<div class="stage-body"><div class="stage-col info">' + info + '</div><div class="stage-col pad">' + keypad({ canUndo: e.log.length > 0 }) + '</div></div>');
@@ -842,7 +846,7 @@
       '<div class="grow"><div class="big-label">Punkte</div><div class="big-target">' + e.score + '</div>' +
       '<div style="font-size:22px;font-weight:700">Wirf 3 Darts auf ' + B.label(t) + '</div>' +
       '<div class="sub" style="color:var(--muted);font-size:13px">Treffer: +' + B.value(t) + ' je Dart · Kein Treffer: −' + B.value(t) + '</div></div>' +
-      (cam.length ? '<div class="center" style="color:var(--muted);font-size:13px">Kamera: ' + cam.length + ' von 3 Darts erkannt, ' + cam.filter(Boolean).length + ' Treffer</div>' : '') +
+      ((window.DartCam && window.DartCam.phase === 'running') || cam.length ? '<div class="center' + (cam.length ? '' : ' reserve') + '" style="color:var(--muted);font-size:13px">Kamera: ' + cam.length + ' von 3 Darts erkannt, ' + cam.filter(Boolean).length + ' Treffer</div>' : '') +
       '<div class="center strong">Wie oft getroffen?</div><div class="hits4">' + buttons + '</div>' +
       '<div class="center"><button class="link-btn" data-a="trainUndo"' + (e.rounds.length || cam.length ? '' : ' disabled') + '>' + icon('undo') + ' Rückgängig</button></div></div>';
     return stageWrap(D.TrainingModes.bobs27.title, inner);

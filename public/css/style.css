@@ -351,7 +351,9 @@ select.plain {
 .slots .total { min-width: 60px; font-family: var(--font-display); font-weight: 700; font-size: 30px; font-variant-numeric: tabular-nums; }
 .hint { color: var(--accent); font-weight: 650; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; }
 .hint.warn { color: var(--warn); }
-.msg { color: var(--muted); font-size: 14px; min-height: 1.4em; }
+.msg { color: var(--muted); font-size: 14px; min-height: 1.4em; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Platzhalter: Zeile bleibt unsichtbar stehen, damit das Layout nicht springt */
+.reserve { visibility: hidden; }
 .setup-line { font-weight: 650; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; }
 
 /* Tastenfeld */
