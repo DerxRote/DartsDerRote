@@ -57,6 +57,14 @@ Im Spiel und im Training gibt es oben rechts ein Kamera-Symbol. Ablauf:
 3. Werfen. Jeder neue Pfeil ist ein neuer Fleck im Bild; seine Spitze wird über die Kalibrierung in ein Feld umgerechnet.
    Nach einer Aufnahme wartet die Kamera, bis die Pfeile gezogen sind (große Bewegung vor der Scheibe, danach ruhiges Bild).
 
+So arbeitet die Erkennung (`public/js/camera.js`, Klasse `Detector`):
+
+- Jedes Bild wird leicht geglättet; Rauschen, Belichtungs- und Weißabgleich-Sprünge sowie Mini-Wackler (ganze Pixel per Verschiebungssuche, Bruchteile über die Spanne der Nachbarpixel) werden ausgeglichen.
+- Schatten (dunkler, aber gleiches Farbverhältnis) zählen nicht. Die Schwelle passt sich dem gemessenen Rauschen an.
+- Ein Pfeil zählt erst, wenn er in zwei ruhigen Auswertungen an derselben Stelle ist und wie ein Pfeil aussieht (Länge, Breite, Richtung zur Kamera).
+- Die Spitze liegt auf der Linie, die der Pfeil auf der Scheibe bildet, am Ende zur Kamera hin; die dünne Spitze wird ungeglättet bis zum Ende verfolgt.
+- Im Kamera-Fenster zeigt „Diagnose anzeigen“ die veränderten Pixel (pink), die gefundene Spitze und die Messwerte.
+
 Keine Bilder verlassen das Gerät. Die Kalibrierpunkte stehen im Freunde-Bereich im localStorage (`darts.camera.v1`), im Gastmodus nur im Speicher.
 
 Tests (ohne Kamera, mit simulierter Scheibe):
@@ -66,5 +74,7 @@ node tests/camera-geometry.js    # Feldbestimmung und Kalibrier-Mathematik nachr
 node tests/camera-sim.js 10      # Erkennungsquote für verschiedene Kamera-Positionen
 node tests/camera-sim.js ablauf  # Sonderfälle: Pfeil fällt heraus, Person vor der Scheibe, Ziehen
 node tests/camera-modes.js       # Eintragen in allen Spiel- und Trainingsmodi inkl. Rückgängig (Browser)
-node tests/camera-e2e.js         # Ablauf im Browser: Kalibrieren, Werfen, Ziehen, Korrigieren, Kamera aus
+node tests/camera-e2e.js         # Ablauf im Browser: Kalibrieren, Werfen, Ziehen, Korrigieren, Diagnose, Kamera aus
+node tests/camera-real.js 3      # Härtetest: verrauschte, wackelnde Handykamera, Schatten, Belichtungssprünge,
+                                 # silberne/schwarze/rote/blaue Pfeile, 6 Kamera-Positionen (HD=1 für Full HD)
 ```

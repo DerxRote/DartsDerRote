@@ -615,3 +615,5 @@ button.hbox.act:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 
 @media (min-width: 820px) {
   .cam-panel.open { inset: 24px; border-radius: 22px; box-shadow: var(--shadow); max-width: 980px; margin: 0 auto; }
 }
+.cam-diag { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); background: rgba(127,127,127,0.1); border-radius: 8px; padding: 6px 8px; margin: 8px 0 0; }
+.cam-diag-btn { display: block; margin: 8px auto 0; font-size: 13px; }
