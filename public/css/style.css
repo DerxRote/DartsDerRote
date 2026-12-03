@@ -293,6 +293,8 @@ select.plain {
 /* ---------- Spiel / Training ---------- */
 .stage {
   position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column;
+  /* Android/iOS: Höhe = tatsächlich sichtbarer Bereich (ohne Browserleisten); passt etwas nicht, kann man scrollen. */
+  height: 100vh; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: var(--bg);
   padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   transition: background-color 0.25s;
@@ -302,14 +304,13 @@ select.plain {
 .stage-head h1 { flex: 1; margin: 0; text-align: center; font-family: var(--font-display); font-size: 21px; font-weight: 700; }
 .stage-head .side { width: 92px; display: flex; }
 .stage-head .side.r { justify-content: flex-end; }
-.stage-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-.stage-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+.stage-head { flex-shrink: 0; }
+.stage-body { flex: 1 0 auto; display: flex; flex-direction: column; gap: 10px; }
+.stage-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; flex-shrink: 0; }
 .stage-col.info { flex: none; }
 .stage-col.pad { margin-top: 0; }
 /* Sehr flache Bildschirme (Handy quer): nichts überlappen lassen, notfalls scrollen. */
 @media (max-height: 520px) {
-  .stage { overflow-y: auto; }
-  .stage-body, .stage-col { flex-shrink: 0; }
   .stage-col.info { flex: none; }
   .key { min-height: 34px !important; font-size: 16px; }
   .key.mod { min-height: 30px !important; }
@@ -337,6 +338,15 @@ select.plain {
   font-family: var(--font-display); font-weight: 700; font-size: clamp(44px, 13vw, 64px); line-height: 1.05;
   font-variant-numeric: tabular-nums;
 }
+.pcard .last-darts {
+  display: flex; gap: 6px; justify-content: center; align-items: baseline; min-height: 20px; margin-top: 2px;
+  font-size: 13px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
+}
+.pcard .last-darts span { padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, var(--gray) 16%, transparent); color: var(--fg); }
+.pcard .last-darts b { font-weight: 700; }
+.pcard .last-darts.bust span { text-decoration: line-through; color: var(--muted); }
+.pcard .last-darts.bust b { color: var(--triple); }
+.pcard .last-darts.empty { visibility: hidden; }
 .pcard .meta { display: flex; gap: 10px; justify-content: center; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
 .pcard .meta .warn { color: var(--warn); }
 
@@ -515,6 +525,8 @@ button.hbox.act:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 
 .hbox.on.setup { flex: 1 1 160px; }
 .hbox.act.danger:not(:disabled) { color: var(--triple); }
 @media (max-height: 640px) { .hbox { min-height: 34px; font-size: 13px; } .helper { padding: 6px; } }
+/* Handy: Finish-Weg und „stellen“ nebeneinander statt untereinander – spart eine Zeile */
+@media (max-width: 560px) { .hbox { flex-basis: 130px; font-size: 13px; padding: 6px 8px; } }
 
 /* Ein- und Ausstieg auf „Neues Spiel“ */
 .row.rule { flex-direction: column; align-items: stretch; gap: 8px; }
@@ -619,3 +631,85 @@ button.hbox.act:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 
 }
 .cam-diag { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); background: rgba(127,127,127,0.1); border-radius: 8px; padding: 6px 8px; margin: 8px 0 0; }
 .cam-diag-btn { display: block; margin: 8px auto 0; font-size: 13px; }
+
+/* ---------- Ton an/aus ---------- */
+.stage-head .side.r { gap: 2px; }
+.snd-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border: 0; border-radius: 999px; background: none; color: var(--muted);
+}
+.snd-btn svg.i { width: 22px; height: 22px; }
+.snd-btn.off { opacity: 0.6; }
+
+/* ---------- Bust-Animation (js/fx.js) ---------- */
+.fx-bust {
+  position: fixed; inset: 0; z-index: 80; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  background: radial-gradient(circle, rgba(196, 47, 40, 0.15) 30%, rgba(196, 47, 40, 0.75) 100%);
+  animation: fx-bust-bg 1.7s ease-out forwards;
+}
+.fx-bust-word {
+  font-family: var(--font-display); font-weight: 700; font-size: clamp(96px, 34vw, 220px); line-height: 1; letter-spacing: 0.02em;
+  color: #fff; -webkit-text-stroke: 4px #c42f28; text-shadow: 0 0 30px rgba(255, 60, 40, 0.9), 0 8px 0 #7a1410;
+  animation: fx-bust-slam 1.7s cubic-bezier(.2, 1.6, .4, 1) forwards;
+}
+.fx-bust-sub {
+  font-weight: 700; font-size: 18px; color: #fff; background: rgba(0, 0, 0, 0.55); padding: 6px 14px; border-radius: 999px;
+  animation: fx-fade 1.7s ease-out forwards;
+}
+.fx-bust.calm, .fx-bust.calm .fx-bust-word, .fx-bust.calm .fx-bust-sub { animation: fx-fade 1.7s ease-out forwards; }
+@keyframes fx-bust-bg { 0% { opacity: 0; } 6% { opacity: 1; } 12% { opacity: 0.55; } 18% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes fx-bust-slam {
+  0% { transform: scale(4) rotate(-12deg); opacity: 0; }
+  14% { transform: scale(0.9) rotate(-6deg); opacity: 1; }
+  20% { transform: scale(1.08) rotate(-8deg); }
+  26%, 40%, 54% { transform: scale(1) rotate(-6deg) translateX(-8px); }
+  33%, 47%, 61% { transform: scale(1) rotate(-6deg) translateX(8px); }
+  75% { transform: scale(1) rotate(-6deg); opacity: 1; }
+  100% { transform: scale(0.7) rotate(-6deg) translateY(30px); opacity: 0; }
+}
+@keyframes fx-fade { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+/* .stage ist position:fixed – ein transform am Element selbst ist unproblematisch */
+.stage.fx-shake { animation: fx-shake 0.6s cubic-bezier(.36, .07, .19, .97) both; }
+@keyframes fx-shake {
+  10%, 90% { transform: translate(-2px, 1px); }
+  20%, 80% { transform: translate(5px, -3px); }
+  30%, 50%, 70% { transform: translate(-10px, 4px) rotate(-1deg); }
+  40%, 60% { transform: translate(10px, -4px) rotate(1deg); }
+}
+
+/* ---------- Sieg: Blitze (js/fx.js) ---------- */
+.fx-thor { position: fixed; inset: 0; z-index: 60; pointer-events: none; animation: fx-thor-flash 2.6s ease-out forwards; }
+.fx-thor .bolt { position: absolute; top: 0; width: 30vw; max-width: 200px; height: 70vh; fill: #ffe26a; filter: drop-shadow(0 0 18px #fff6b0) drop-shadow(0 0 40px #ffd21f); opacity: 0; }
+.fx-thor .b1 { left: 6%; animation: fx-bolt 2.6s steps(1) forwards; }
+.fx-thor .b2 { right: 6%; transform: scaleX(-1); animation: fx-bolt 2.6s steps(1) 0.25s forwards; }
+@keyframes fx-thor-flash { 0% { background: rgba(255, 255, 255, 0.9); } 5% { background: rgba(255, 255, 255, 0); } 10% { background: rgba(255, 255, 230, 0.7); } 18%, 100% { background: rgba(255, 255, 255, 0); } }
+@keyframes fx-bolt { 0% { opacity: 1; } 8% { opacity: 0; } 12% { opacity: 1; } 24% { opacity: 0; } 30% { opacity: 0.8; } 36%, 100% { opacity: 0; } }
+.dialog .big-trophy { animation: fx-trophy 1.2s cubic-bezier(.2, 1.6, .4, 1) both; }
+@keyframes fx-trophy { 0% { transform: scale(0) rotate(-30deg); } 100% { transform: scale(1) rotate(0); } }
+@media (prefers-reduced-motion: reduce) { .dialog .big-trophy { animation: none; } }
+
+/* ---------- Niedrige Handy-Bildschirme (z. B. Android mit Browserleisten): alles kompakter, damit
+   das Tastenfeld samt Rückgängig-Zeile ohne Scrollen sichtbar bleibt. */
+@media (max-height: 720px) and (max-width: 819px) {
+  .stage-head { min-height: 42px; }
+  .stage-body, .stage-col { gap: 7px; }
+  .pcard { padding: 6px 6px; border-width: 2px; }
+  .pcard .rest { font-size: clamp(38px, 11vw, 50px); line-height: 1; }
+  .visit { gap: 5px; }
+  .visit .turn { display: none; } /* wer dran ist, zeigt schon die farbige Karte */
+  .slot { min-height: 36px; font-size: 17px; }
+  .slots .total { font-size: 26px; }
+  .msg { font-size: 13px; }
+  .key { min-height: 44px; }
+  .key.mod { min-height: 36px; }
+  .hbox { min-height: 34px; }
+  .helper { padding: 5px; }
+}
+@media (max-height: 600px) and (max-width: 819px) {
+  .key { min-height: 36px; font-size: 17px; }
+  .key.mod { min-height: 30px; }
+  .keypad, .keypad .mods, .keypad .bottom, .keypad .grid { gap: 5px; }
+  .pcard .meta { font-size: 11px; }
+}
+.link-btn.muted-link { color: var(--muted); font-size: 14px; }
