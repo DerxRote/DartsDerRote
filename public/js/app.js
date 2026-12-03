@@ -492,6 +492,15 @@
     LS.del(KEY_ACTIVE);
   }
 
+  /** Die letzten 3 Darts eines Spielers (letzte Aufnahme im laufenden Leg) unter dem Namen. Zeile bleibt immer stehen. */
+  function lastDartsHtml(st, leg) {
+    const v = st.visits[st.visits.length - 1];
+    if (!v || v.leg !== leg || !v.darts.length) return '<div class="last-darts empty" aria-hidden="true">–</div>';
+    const pts = D.visitScored(v);
+    return '<div class="last-darts' + (v.bust ? ' bust' : '') + '" title="Letzte Aufnahme">' + v.darts.map((d) => '<span>' + esc(D.label(d)) + '</span>').join('') +
+      '<b>' + (v.bust ? 'Bust' : '= ' + pts) + '</b></div>';
+  }
+
   function viewGame() {
     const g = ui.game, e = g.engine;
     if (g.summary) {
@@ -508,6 +517,7 @@
       const active = i === e.currentIndex && !e.isFinished;
       board += '<div class="pcard' + (active ? ' active' : '') + '" style="--pc:' + pcolor(st.player.colorIndex) + '" data-idx="' + i + '">' +
         '<div class="who">' + avatar(st.player.name, st.player.colorIndex, true) + '<span class="ellipsis">' + esc(st.player.name) + '</span></div>' +
+        lastDartsHtml(st, e.legIndex) +
         '<div class="rest">' + st.remaining + '</div>' +
         '<div class="meta"><span>Ø ' + Fmt.avg(D.stateAverage(st)) + '</span>' + (!st.isIn ? '<span class="warn">nicht eröffnet</span>' : '') + (showLegs ? '<span>Legs ' + st.legsWon + '</span>' : '') + '</div></div>';
     });
@@ -559,7 +569,7 @@
     if (e.isFinished) {
       h += '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + esc(e.winnerName || '') + ' gewinnt!</h2>' +
         '<button class="btn primary block" data-a="showSummary">Statistik anzeigen</button>' +
-        (!g.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + '</div></div>';
+        (!g.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + hymnOff() + '</div></div>';
     }
     if (g.confirmQuit) {
       h += '<div class="overlay"><div class="dialog"><h2>Spiel abbrechen?</h2><p>Das Spiel wird nicht in der Statistik gespeichert.</p><div class="stack">' +
@@ -576,7 +586,7 @@
     ui.mult = 1;
     keepAwake(true);
   }
-  function closeParty() { ui.party = null; keepAwake(false); render(); }
+  function closeParty() { ui.party = null; keepAwake(false); if (window.DartFx) window.DartFx.stopWin(); render(); }
   function saveParty() {
     const p = ui.party, e = p.engine;
     if (!e.isFinished || p.saved) return;
@@ -653,7 +663,7 @@
     if (e.isFinished) {
       h += '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + esc(e.winnerName || '') + ' gewinnt!</h2>' +
         '<button class="btn primary block" data-a="partySummary">Statistik anzeigen</button>' +
-        (!p.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + '</div></div>';
+        (!p.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + hymnOff() + '</div></div>';
     }
     if (p.confirmQuit) {
       h += '<div class="overlay"><div class="dialog"><h2>Spiel abbrechen?</h2><p>Das Spiel wird nicht gespeichert.</p><div class="stack">' +
@@ -1369,7 +1379,10 @@
       applyDart(dt);
     },
     camera() { if (window.DartCam) window.DartCam.toggle(); },
+    stopHymn() { if (window.DartFx) window.DartFx.stopWin(); },
+    toggleSound() { if (window.DartFx) { window.DartFx.toggleMute(); render(); } },
     undo() {
+      if (window.DartFx) window.DartFx.stopWin();
       if (ui.game) { if (!ui.game.saved) { ui.game.engine.undo(); afterGameChange(); if (!ui.game.engine.isFinished) keepAwake(true); } }
       else if (ui.party) { if (!ui.party.saved) { ui.party.engine.undo(); keepAwake(true); } }
       else { const r = route(); if (r.engine) r.engine.undo(); }
@@ -1515,15 +1528,34 @@
   /** Einen Dart eintragen – vom Tastenfeld oder von der Kamera. */
   function applyDart(dt) {
     buzz();
-    if (ui.game) { ui.game.engine.throwDart(dt); afterGameChange(); }
-    else if (ui.party) { ui.party.engine.throwDart(dt); if (ui.party.engine.isFinished) keepAwake(false); }
-    else { const r = route(); if (r.engine) { r.engine.throwDart(dt); if (r.engine.isFinished) finishTraining(r); } }
+    let fx = null;
+    if (ui.game) {
+      const e = ui.game.engine, st = e.states[e.currentIndex];
+      const before = st.visits.length, wasDone = e.isFinished;
+      e.throwDart(dt); afterGameChange();
+      if (!wasDone && e.isFinished) fx = 'win';
+      else if (st.visits.length > before && st.visits[st.visits.length - 1].bust) fx = ['bust', st.player.name + ' bleibt auf ' + st.remaining];
+    } else if (ui.party) {
+      const wasDone = ui.party.engine.isFinished;
+      ui.party.engine.throwDart(dt);
+      if (ui.party.engine.isFinished) { keepAwake(false); if (!wasDone) fx = 'win'; }
+    } else {
+      const r = route();
+      if (r.engine) {
+        const e = r.engine;
+        e.throwDart(dt);
+        if (r.v === 'checkout' && e.visitDarts && !e.visitDarts.length && /^Bust/.test(e.lastMessage || '')) fx = ['bust', 'Zurück auf ' + e.visitStart];
+        if (e.isFinished) finishTraining(r);
+      }
+    }
     render();
+    if (window.DartFx && fx) { if (fx === 'win') window.DartFx.win(); else window.DartFx.bust(fx[1]); }
   }
 
   // ================================================================ Kamera-Zählung (js/camera.js)
 
-  const camButton = () => window.DartCam ? window.DartCam.buttonHtml() : '';
+  const hymnOff = () => window.DartFx && !window.DartFx.muted ? '<button class="link-btn muted-link" data-a="stopHymn">Hymne aus</button>' : '';
+  const camButton = () => (window.DartFx ? window.DartFx.buttonHtml() : '') + (window.DartCam ? window.DartCam.buttonHtml() : '');
   const camDart = (sc) => sc.s === 0 ? D.MISS : D.dart(sc.s, sc.m);
   let camKeys = new WeakMap(), camKeyN = 0;
   const camKey = (o) => { if (!camKeys.has(o)) camKeys.set(o, ++camKeyN); return camKeys.get(o); };
