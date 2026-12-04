@@ -94,6 +94,17 @@
       this.schedule(300);
     },
     schedule(ms) { clearTimeout(this.timer); this.timer = setTimeout(() => this.run(), ms); },
+    // Abgelaufene App-Anmeldung still erneuern: Solange die Cloudflare-Anmeldung (bis zu 1 Monat) noch gilt,
+    // gibt Access beim Neuladen ohne Login-Code eine neue Anmeldung aus. Nicht mitten im Spiel und höchstens
+    // alle 5 Minuten, damit nichts im Kreis lädt. Spielstand und ungesendete Änderungen liegen im Gerät.
+    silentRelogin() {
+      if (ui.game || ui.dialog || navigator.onLine === false || document.visibilityState !== 'visible') return;
+      let last = 0;
+      try { last = +sessionStorage.getItem('darts.relogin') || 0; } catch (err) { return; }
+      if (Date.now() - last < 300000) return;
+      try { sessionStorage.setItem('darts.relogin', String(Date.now())); } catch (err) { return; }
+      location.replace('/app/?' + Date.now());
+    },
     async request(method, path, body) {
       const res = await fetch(path, {
         method: method, credentials: 'same-origin', redirect: 'manual', cache: 'no-store',
@@ -151,6 +162,7 @@
       } catch (e) {
         this.state = e.login ? 'loggedOut' : e.notMember ? 'notMember' : (navigator.onLine === false || e instanceof TypeError ? 'offline' : 'error');
         if (!e.login && !e.notMember) this.schedule(20000);
+        if (e.login) this.silentRelogin();
       }
       this.busy = false;
       if (Object.keys(this.pending).length && this.state === 'idle') this.schedule(500);
