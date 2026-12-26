@@ -38,10 +38,10 @@ const MISS3 = [[0, 1], [0, 1], [0, 1]];
   const e = new D.X01Engine({ startScore: 101, legsToWin: 2, outMode: 'straight' }, P(3));
   const out = [[20, 3], [20, 2], [1, 1]];
   thr(e, ...out); thr(e, ...out);               // Leg 1: S1, Leg 2: S2 (fängt an)
-  thr(e, ...MISS3, ...out);                     // Leg 3: S3 daneben, S1 gewinnt
+  thr(e, [20, 2], [0, 1], [0, 1], ...out);      // Leg 3: S3 auf 61, S1 gewinnt
   expect('Legs: S1 gewinnt 2:1:0', [e.winnerName, e.states.map((s) => s.legsWon)], ['S1', [2, 1, 0]]);
   e.continueGame();
-  expect('Legs: neues Leg, S1 wird übersprungen', [e.legIndex, e.currentIndex, e.states[1].legsWon, e.states[2].remaining], [3, 1, 1, 101]);
+  expect('Legs: gleiches Leg geht mit Restpunkten weiter', [e.legIndex, e.currentIndex, e.states.map((s) => s.legsWon), e.states[2].remaining], [2, 1, [2, 1, 0], 61]);
   thr(e, ...out);
   expect('Legs: S2 holt Platz 2', [e.isFinished, e.canContinue, e.placeOf(2)], [true, false, 3]);
 }
@@ -152,6 +152,31 @@ const server = http.createServer((req, res) => {
   await dart(nums[1], 2); await miss(); await miss();
   await dart(nums[1], 2); await dart(nums[2], 2); await dart(nums[2], 2); await miss(); await dart(nums[2], 2);
   expect('Killer: Sieger ohne Weiterspielen', [await title(), await pg.$('[data-a="continueGame"]')], ['Spieler 1 gewinnt!', null]);
+
+  // Freunde-Bereich zu viert: bis Platz 3 ausspielen, danach ist Schluss
+  await pg.goto('http://localhost:' + server.address().port + '/impressum.html');
+  await pg.evaluate(() => {
+    const ps = ['Anna', 'Ben', 'Cem', 'Dora'].map((n, i) => ({ uuid: 'p' + i, name: n, colorIndex: i, createdAt: '2026-01-0' + (i + 1) + 'T00:00:00Z' }));
+    localStorage.setItem('darts.friends.data.v1', JSON.stringify({ players: ps, games: [], trainings: [] }));
+    localStorage.setItem('darts.friends.prefs.v1', JSON.stringify({ game: { startScore: 101, selected: ps.map((p) => p.uuid) } }));
+  });
+  await pg.goto('http://localhost:' + server.address().port + '/app/');
+  const first = () => pg.textContent('.pcard .who .ellipsis');
+  const rest = (name) => pg.$$eval('.pcard', (l, name) => l.find((c) => c.innerText.includes(name)).querySelector('.rest').textContent, name);
+  await click('[data-a="startGame"]');
+  await dart(20, 1); await dart(0, 1); await dart(0, 1);  // Anna auf 81
+  await out();                                            // Ben fertig
+  expect('Zu viert: Ben gewinnt', [await title(), await pg.textContent('[data-a="continueGame"]')], ['Ben gewinnt!', 'Um Platz 2 weiterspielen']);
+  await click('[data-a="continueGame"]');
+  expect('Zu viert: Ben ist raus, Cem ist dran, Anna behält 81', [await first(), await pg.textContent('.turn'), await rest('Anna')], ['Anna', 'Cem ist dran', '81']);
+  await pg.reload();
+  expect('Zu viert: Neuladen mitten im Weiterspielen', [await pg.textContent('.turn'), await rest('Anna')], ['Cem ist dran', '81']);
+  await out();
+  expect('Zu viert: Cem holt Platz 2, Knopf für Platz 3', [await title(), await pg.textContent('[data-a="continueGame"]')], ['Cem holt Platz 2!', 'Um Platz 3 weiterspielen']);
+  await shot('weiterspielen-viert');
+  await click('[data-a="continueGame"]');
+  await miss(); await dart(20, 3); await dart(1, 1); await dart(10, 2);
+  expect('Zu viert: Anna holt Platz 3, danach Schluss', [await title(), await pg.$('[data-a="continueGame"]')], ['Anna holt Platz 3!', null]);
 
   checks.forEach((c) => console.log((c.ok ? '✓ ' : '✗ ') + c.name + (c.ok ? '' : ' – bekommen ' + JSON.stringify(c.got) + ', erwartet ' + JSON.stringify(c.want))));
   if (errs.length) console.log('Fehler im Browser:', errs);
