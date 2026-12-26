@@ -48,6 +48,10 @@ npx wrangler dev
 ```
 Dann http://localhost:8787 (Gast) bzw. http://localhost:8787/app/ (Freunde, ohne Anmeldung). `DEV_SKIP_AUTH_EMAIL` nur lokal verwenden, nie im Dashboard setzen.
 
+## Weiterspielen nach dem Sieg
+
+In X01 und Cricket kann nach einem Sieg weitergespielt werden, solange noch mindestens zwei Spieler übrig sind. Bei X01 mit einem Leg behalten alle ihre Restpunkte, bei mehreren Legs beginnt ein neues Leg und die gewonnenen Legs bleiben. Bleibt nur einer übrig, ist er Letzter. Gespeichert wird ein Spiel mit `place` je Spieler; Sieger bleibt, wer zuerst fertig war. Killer spielt ohnehin bis zum letzten Spieler.
+
 ## Kamera-Zählung
 
 Im Spiel und im Training gibt es oben rechts ein Kamera-Symbol. Ablauf:
@@ -70,6 +74,7 @@ Keine Bilder verlassen das Gerät. Die Kalibrierpunkte stehen im Freunde-Bereich
 Tests (ohne Kamera, mit simulierter Scheibe):
 
 ```
+node tests/continue-game.js      # Weiterspielen nach dem Sieg: Regeln, Rückgängig, Speichern (Browser)
 node tests/camera-geometry.js    # Feldbestimmung und Kalibrier-Mathematik nachrechnen
 node tests/camera-sim.js 10      # Erkennungsquote für verschiedene Kamera-Positionen
 node tests/camera-sim.js ablauf  # Sonderfälle: Pfeil fällt heraus, Person vor der Scheibe, Ziehen
