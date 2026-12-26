@@ -2,7 +2,7 @@
    Bei jeder Änderung an den Dateien VERSION hochzählen, damit Geräte die neue Version laden.
    /app/ (Freunde-Bereich) wird nicht vorab geladen, weil davor die Anmeldung von Cloudflare Access sitzt.
    /api/ und /cdn-cgi/ gehen immer direkt ans Netz. */
-const VERSION = 'darts-v15';
+const VERSION = 'darts-v16';
 const FILES = [
   '/', '/css/style.css', '/fonts/fonts.css', '/js/engine.js', '/js/camera.js', '/js/fx.js', '/js/app.js',
   '/manifest.webmanifest', '/manifest-app.webmanifest',
@@ -10,7 +10,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -42,9 +42,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Dateien: sofort aus dem Cache, im Hintergrund aktualisieren
+  // Dateien: erst Netz, damit neue Versionen sofort da sind. Offline oder nach 2,5 s ohne Antwort aus dem Cache.
   event.respondWith(caches.open(VERSION).then((c) => c.match(req, { ignoreSearch: true }).then((hit) => {
-    const net = fetch(req).then((res) => { if (cacheable(res)) c.put(req, res.clone()); return res; }).catch(() => hit);
-    return hit || net;
+    const net = fetch(req).then((res) => { if (cacheable(res)) c.put(req, res.clone()); return res.ok || !hit ? res : hit; });
+    if (!hit) return net;
+    return Promise.race([net.catch(() => hit), new Promise((ok) => setTimeout(() => ok(hit), 2500))]);
   })));
 });

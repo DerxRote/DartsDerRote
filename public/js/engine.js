@@ -278,12 +278,11 @@
       this.dartsBeforeIn = 0;
     }
 
-    /** Bei einem Leg behalten alle ihre Punkte; bei mehreren Legs beginnt ein neues Leg (gewonnene Legs bleiben). */
+    /** Der Sieger ist raus, alle anderen spielen das laufende Leg mit ihren Restpunkten weiter. */
     _continue() {
       this.stopped = false;
       this.lastMessage = null;
-      if (this.settings.legsToWin > 1) this._newLeg();
-      else this.currentIndex = nextActive(this, this.currentIndex);
+      this.currentIndex = nextActive(this, this.currentIndex);
       this._startVisit();
     }
 

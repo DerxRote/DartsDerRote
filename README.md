@@ -50,7 +50,7 @@ Dann http://localhost:8787 (Gast) bzw. http://localhost:8787/app/ (Freunde, ohne
 
 ## Weiterspielen nach dem Sieg
 
-In X01 und Cricket kann nach einem Sieg weitergespielt werden, solange noch mindestens zwei Spieler übrig sind. Bei X01 mit einem Leg behalten alle ihre Restpunkte, bei mehreren Legs beginnt ein neues Leg und die gewonnenen Legs bleiben. Bleibt nur einer übrig, ist er Letzter. Gespeichert wird ein Spiel mit `place` je Spieler; Sieger bleibt, wer zuerst fertig war. Killer spielt ohnehin bis zum letzten Spieler.
+In X01 und Cricket kann nach einem Sieg weitergespielt werden, solange noch mindestens zwei Spieler übrig sind. Wer fertig ist, ist raus; alle anderen behalten bei X01 ihre Restpunkte und gewonnenen Legs. Bleibt nur einer übrig, ist er Letzter. Gespeichert wird ein Spiel mit `place` je Spieler; Sieger bleibt, wer zuerst fertig war. Killer spielt ohnehin bis zum letzten Spieler.
 
 ## Kamera-Zählung
 

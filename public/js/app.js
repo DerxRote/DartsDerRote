@@ -538,7 +538,10 @@
     const showLegs = e.settings.legsToWin > 1;
 
     let board = '<div class="scoreboard" id="scoreboard" style="--n:' + n + '">';
-    e.states.forEach((st, i) => {
+    // Wer fertig ist, rückt ans Ende – die Mitspieler stehen vorn.
+    const order = e.states.map((_, i) => i).filter((i) => e.places.indexOf(i) < 0).concat(e.places);
+    order.forEach((i) => {
+      const st = e.states[i];
       const active = i === e.currentIndex && !e.isFinished;
       const place = e.places.indexOf(i) + 1;
       board += '<div class="pcard' + (active ? ' active' : '') + (place ? ' placed' : '') + '" style="--pc:' + pcolor(st.player.colorIndex) + '" data-idx="' + i + '">' +
@@ -1351,6 +1354,7 @@
       ui.game.scrollTo = false;
     }
     if (window.DartCam) window.DartCam.sync();
+    if (updateReady) setTimeout(applyUpdate, 0);
   }
 
   // ================================================================ Aktionen
@@ -1748,6 +1752,29 @@
   });
   let resizeTimer = null;
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 120); });
+
+  // ================================================================ Neue Version übernehmen
+
+  // Installierte Apps bleiben auf dem Handy oft tagelang im Speicher. Deshalb beim Zurückkehren nach einer neuen Version
+  // schauen und sie laden, sobald nichts verloren gehen kann (kein Spiel, kein Training, im Gastmodus noch kein Verlauf).
+  let updateReady = false;
+  function applyUpdate() {
+    if (!updateReady || ui.game || ui.party || ui.dialog || ui.sheet || route().engine) return;
+    if (GUEST && (db.games.length || db.trainings.length)) return;
+    const el = document.activeElement;
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+    updateReady = false;
+    location.reload();
+  }
+  if ('serviceWorker' in navigator) {
+    let known = !!navigator.serviceWorker.controller; // beim allerersten Besuch gibt es nichts neu zu laden
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (known) { updateReady = true; applyUpdate(); } known = true; });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => { /* offline */ });
+      applyUpdate();
+    });
+  }
 
   // Laufendes Spiel nach einem Neuladen wiederherstellen
   const active = LS.get(KEY_ACTIVE, null);
