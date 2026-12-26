@@ -437,7 +437,7 @@
 
   function startGame(settings, players, log) {
     const engine = new D.X01Engine(settings, players);
-    (log || []).forEach((d) => engine.throwDart(d));
+    engine.replay(log || []);
     ui.game = { engine: engine, saved: false, setupTargets: {}, picking: false, summary: null, confirmQuit: false, lastIndex: engine.currentIndex };
     ui.mult = 1;
     keepAwake(true);
@@ -477,7 +477,7 @@
   function saveGame() {
     const g = ui.game;
     const e = g.engine;
-    if (!e.isFinished || g.saved) return;
+    if (!hasWinner(e) || g.saved) return;
     const record = {
       uuid: uuid(), date: new Date().toISOString(),
       startScore: e.settings.startScore, legsToWin: e.settings.legsToWin, inMode: e.settings.inMode, outMode: e.settings.outMode,
@@ -501,6 +501,31 @@
       '<b>' + (v.bust ? 'Bust' : '= ' + pts) + '</b></div>';
   }
 
+  /** Hat schon jemand gewonnen? Dann wird das Spiel beim Beenden immer gespeichert. */
+  const hasWinner = (e) => e.winnerName !== null;
+
+  /** Fenster nach einem Sieg (oder weiteren Platz) – mit „Weiterspielen“, solange noch mindestens zwei Spieler übrig sind. */
+  function finishedDialog(e, summaryAction, saved) {
+    const n = e.places ? e.places.length : 1;
+    const title = n > 1 ? esc(e.states[e.places[n - 1]].player.name) + ' holt Platz ' + n + '!' : esc(e.winnerName || '') + ' gewinnt!';
+    const more = !!e.canContinue && !saved;
+    let h = '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + title + '</h2><div class="stack">';
+    if (more) h += '<button class="btn primary block" data-a="continueGame">' + icon('play') + 'Um Platz ' + (n + 1) + ' weiterspielen</button>';
+    h += '<button class="btn' + (more ? '' : ' primary') + ' block" data-a="' + summaryAction + '">' + (more ? 'Beenden und Statistik anzeigen' : 'Statistik anzeigen') + '</button></div>';
+    // Ein sofort sicherer Platz (Cricket) entsteht ohne Dart – dann nimmt „Rückgängig“ das Weiterspielen zurück.
+    const last = e.log[e.log.length - 1];
+    if (!saved) h += '<button class="link-btn" data-a="undo">' + (last && last.next ? 'Zurück' : 'Letzten Dart zurücknehmen') + '</button>';
+    return h + (n === 1 ? hymnOff() : '') + '</div></div>';
+  }
+
+  function quitDialog(e, text, discard, cancel, summaryAction) {
+    const won = hasWinner(e);
+    return '<div class="overlay"><div class="dialog"><h2>' + (won ? 'Spiel beenden?' : 'Spiel abbrechen?') + '</h2><p>' + (won ? 'Die bisherigen Plätze werden gespeichert.' : text) + '</p><div class="stack">' +
+      (won ? '<button class="btn primary block" data-a="' + summaryAction + '">Beenden und speichern</button>'
+        : '<button class="btn danger block" data-a="' + discard + '">Abbrechen ohne Speichern</button>') +
+      '<button class="btn block" data-a="' + cancel + '">Weiterspielen</button></div></div></div>';
+  }
+
   function viewGame() {
     const g = ui.game, e = g.engine;
     if (g.summary) {
@@ -515,11 +540,12 @@
     let board = '<div class="scoreboard" id="scoreboard" style="--n:' + n + '">';
     e.states.forEach((st, i) => {
       const active = i === e.currentIndex && !e.isFinished;
-      board += '<div class="pcard' + (active ? ' active' : '') + '" style="--pc:' + pcolor(st.player.colorIndex) + '" data-idx="' + i + '">' +
+      const place = e.places.indexOf(i) + 1;
+      board += '<div class="pcard' + (active ? ' active' : '') + (place ? ' placed' : '') + '" style="--pc:' + pcolor(st.player.colorIndex) + '" data-idx="' + i + '">' +
         '<div class="who">' + avatar(st.player.name, st.player.colorIndex, true) + '<span class="ellipsis">' + esc(st.player.name) + '</span></div>' +
         lastDartsHtml(st, e.legIndex) +
-        '<div class="rest">' + st.remaining + '</div>' +
-        '<div class="meta"><span>Ø ' + Fmt.avg(D.stateAverage(st)) + '</span>' + (!st.isIn ? '<span class="warn">nicht eröffnet</span>' : '') + (showLegs ? '<span>Legs ' + st.legsWon + '</span>' : '') + '</div></div>';
+        (place ? '<div class="rest" aria-label="Platz ' + place + '">' + icon('trophy') + place + '.</div>' : '<div class="rest">' + st.remaining + '</div>') +
+        '<div class="meta"><span>Ø ' + Fmt.avg(D.stateAverage(st)) + '</span>' + (!st.isIn && !place ? '<span class="warn">nicht eröffnet</span>' : '') + (showLegs ? '<span>Legs ' + st.legsWon + '</span>' : '') + '</div></div>';
     });
     board += '</div>';
 
@@ -567,13 +593,10 @@
     h += '<div class="stage-body"><div class="stage-col info">' + board + visit + '</div><div class="stage-col pad">' + pad + '</div></div>';
 
     if (e.isFinished) {
-      h += '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + esc(e.winnerName || '') + ' gewinnt!</h2>' +
-        '<button class="btn primary block" data-a="showSummary">Statistik anzeigen</button>' +
-        (!g.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + hymnOff() + '</div></div>';
+      h += finishedDialog(e, 'showSummary', g.saved);
     }
     if (g.confirmQuit) {
-      h += '<div class="overlay"><div class="dialog"><h2>Spiel abbrechen?</h2><p>Das Spiel wird nicht in der Statistik gespeichert.</p><div class="stack">' +
-        '<button class="btn danger block" data-a="quitConfirmed">Abbrechen ohne Speichern</button><button class="btn block" data-a="quitCancel">Weiterspielen</button></div></div></div>';
+      h += quitDialog(e, 'Das Spiel wird nicht in der Statistik gespeichert.', 'quitConfirmed', 'quitCancel', 'showSummary');
     }
     return h + '</div>';
   }
@@ -589,7 +612,7 @@
   function closeParty() { ui.party = null; keepAwake(false); if (window.DartFx) window.DartFx.stopWin(); render(); }
   function saveParty() {
     const p = ui.party, e = p.engine;
-    if (!e.isFinished || p.saved) return;
+    if (!hasWinner(e) || p.saved) return;
     const record = { uuid: uuid(), date: new Date().toISOString(), variant: p.variant, winnerName: e.winnerName || '', results: e.stats().map((s, order) => ({ order: order, stats: s })) };
     if (p.variant === 'killer') record.lives = e.settings.lives;
     db.games.push(record);
@@ -631,7 +654,7 @@
     let info;
     if (p.variant === 'cricket') {
       info = '<div class="cricket" style="--n:' + e.states.length + '"><div class="crow head"><span></span>' +
-        e.states.map((s, i) => '<span class="cp' + (i === e.currentIndex && !e.isFinished ? ' active' : '') + '" style="--pc:' + pcolor(s.player.colorIndex) + '"><span class="ellipsis">' + esc(s.player.name) + '</span><b>' + s.points + '</b></span>').join('') + '</div>';
+        e.states.map((s, i) => '<span class="cp' + (i === e.currentIndex && !e.isFinished ? ' active' : '') + '" style="--pc:' + pcolor(s.player.colorIndex) + '"><span class="ellipsis">' + (e.places.indexOf(i) >= 0 ? (e.places.indexOf(i) + 1) + '. ' : '') + esc(s.player.name) + '</span><b>' + s.points + '</b></span>').join('') + '</div>';
       for (const n of D.CricketEngine.targets) {
         info += '<div class="crow' + (e.isDead(n) ? ' dead' : '') + '"><span class="cn">' + (n === 25 ? 'Bull' : n) + '</span>' +
           e.states.map((s, i) => '<span class="cm' + (i === e.currentIndex && !e.isFinished ? ' active' : '') + '" style="--pc:' + pcolor(s.player.colorIndex) + '">' + MARK_SVG[s.marks[n]] + '</span>').join('') + '</div>';
@@ -661,16 +684,16 @@
     h += '<div class="stage-head"><span class="side"><button class="link-btn" data-a="quitParty">Beenden</button></span><h1>' + title + '</h1><span class="side r">' + camButton() + '</span></div>';
     h += '<div class="stage-body"><div class="stage-col info">' + info + visit + '</div><div class="stage-col pad">' + pad + '</div></div>';
     if (e.isFinished) {
-      h += '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + esc(e.winnerName || '') + ' gewinnt!</h2>' +
-        '<button class="btn primary block" data-a="partySummary">Statistik anzeigen</button>' +
-        (!p.saved ? '<button class="link-btn" data-a="undo">Letzten Dart zurücknehmen</button>' : '') + hymnOff() + '</div></div>';
+      h += finishedDialog(e, 'partySummary', p.saved);
     }
     if (p.confirmQuit) {
-      h += '<div class="overlay"><div class="dialog"><h2>Spiel abbrechen?</h2><p>Das Spiel wird nicht gespeichert.</p><div class="stack">' +
-        '<button class="btn danger block" data-a="closeParty">Abbrechen ohne Speichern</button><button class="btn block" data-a="partyQuitCancel">Weiterspielen</button></div></div></div>';
+      h += quitDialog(e, 'Das Spiel wird nicht gespeichert.', 'closeParty', 'partyQuitCancel', 'partySummary');
     }
     return h + '</div>';
   }
+
+  const byPlace = (stats) => stats.slice().sort((a, b) => (a.place || 99) - (b.place || 99));
+  const placeBadge = (s) => s.won ? '<span class="trophy">' + icon('trophy') + '</span>' : s.place ? '<span class="place">Platz ' + s.place + '</span>' : '';
 
   function partySummaryHtml(game) {
     const stats = sortedResults(game).map((r) => r.stats);
@@ -679,8 +702,7 @@
     if (winner) h += icon('trophy') + '<h2>' + esc(winner.name) + ' gewinnt</h2>';
     h += '<div class="sub">' + esc(gameTitle(game)) + '</div><div class="sub" style="font-weight:400">' + Fmt.date(game.date) + '</div></div>';
     h += '<div class="stats-grid">';
-    const list = game.variant === 'killer' ? stats.slice().sort((a, b) => (a.place || 9) - (b.place || 9)) : stats;
-    for (const s of list) {
+    for (const s of byPlace(stats)) {
       let bigs, kv;
       if (game.variant === 'cricket') {
         bigs = [[s.points, 'Punkte'], [nf2.format(D.cricketMpr(s)), 'Marks pro Runde'], [s.marks, 'Marks']];
@@ -689,7 +711,7 @@
         bigs = [[s.place ? s.place + '.' : '–', 'Platz'], [s.kills, 'Leben genommen'], [s.lives, 'Leben übrig']];
         kv = [['Eigene Zahl', 'D' + s.number], ['Darts geworfen', s.darts]];
       }
-      h += '<div class="scard" style="--pc:' + pcolor(s.colorIndex) + '"><div class="top">' + avatar(s.name, s.colorIndex) + '<span class="grow ellipsis">' + esc(s.name) + '</span>' + (s.won ? '<span class="trophy">' + icon('trophy') + '</span>' : '') + '</div>' +
+      h += '<div class="scard" style="--pc:' + pcolor(s.colorIndex) + '"><div class="top">' + avatar(s.name, s.colorIndex) + '<span class="grow ellipsis">' + esc(s.name) + '</span>' + placeBadge(s) + '</div>' +
         '<div class="bigs">' + bigs.map((b) => '<div><b>' + esc(b[0]) + '</b><span>' + esc(b[1]) + '</span></div>').join('') + '</div>' +
         kv.map((x) => '<div class="kv"><span>' + esc(x[0]) + '</span><span>' + esc(x[1]) + '</span></div>').join('') + '</div>';
     }
@@ -706,8 +728,8 @@
     if (winner) h += icon('trophy') + '<h2>' + esc(winner.name) + ' gewinnt</h2>';
     h += '<div class="sub">' + esc(D.settingsTitle(game)) + '</div><div class="sub" style="font-weight:400">' + Fmt.date(game.date) + '</div></div>';
     h += '<div class="stats-grid">';
-    for (const s of stats) {
-      h += '<div class="scard" style="--pc:' + pcolor(s.colorIndex) + '"><div class="top">' + avatar(s.name, s.colorIndex) + '<span class="grow ellipsis">' + esc(s.name) + '</span>' + (s.won ? '<span class="trophy">' + icon('trophy') + '</span>' : '') + '</div>' +
+    for (const s of byPlace(stats)) {
+      h += '<div class="scard" style="--pc:' + pcolor(s.colorIndex) + '"><div class="top">' + avatar(s.name, s.colorIndex) + '<span class="grow ellipsis">' + esc(s.name) + '</span>' + placeBadge(s) + '</div>' +
         '<div class="bigs"><div><b>' + Fmt.avg(D.statsAverage(s)) + '</b><span>3-Dart-Ø</span></div><div><b>' + Fmt.avg(D.statsFirst9(s)) + '</b><span>First 9 Ø</span></div><div><b>' + Fmt.rate(s.checkoutHits, s.checkoutAttempts) + '</b><span>Checkout</span></div></div>';
       const kv = [
         ['Darts geworfen', s.dartsThrown], ['Punkte', s.pointsScored], ['Checkout-Quote', Fmt.percent(s.checkoutHits, s.checkoutAttempts)],
@@ -1036,7 +1058,7 @@
     const sub = opponents.length ? 'gegen ' + opponents.join(', ') + ' · ' + Fmt.date(g.date) : Fmt.date(g.date);
     return '<button class="row link" data-a="openGame" data-id="' + g.uuid + '"><span class="grow"><span class="strong" style="display:block;font-size:14px">' + esc(D.settingsTitle(g)) + '</span><span class="sub2">' + esc(sub) + '</span></span>' +
       '<span style="text-align:right"><span class="strong num" style="display:block;font-size:14px">Ø ' + Fmt.avg(D.statsAverage(r.stats)) + '</span>' +
-      (r.stats.won ? '<span class="win">' + icon('trophy') + 'Sieg</span>' : '<span class="sub2">Niederlage</span>') + '</span><span class="chev">' + icon('chevR') + '</span></button>';
+      (r.stats.won ? '<span class="win">' + icon('trophy') + 'Sieg</span>' : '<span class="sub2">' + (r.stats.place ? 'Platz ' + r.stats.place : 'Niederlage') + '</span>') + '</span><span class="chev">' + icon('chevR') + '</span></button>';
   }
 
   function trainingRow(t, withPlayer, deletable) {
@@ -1296,6 +1318,9 @@
     const paste = document.getElementById('pasteBox');
     const pasteVal = paste ? paste.value : '';
 
+    const oldBoard = document.getElementById('scoreboard');
+    const boardLeft = oldBoard ? oldBoard.scrollLeft : 0;
+
     let h;
     if (ui.game) {
       h = viewGame();
@@ -1317,8 +1342,10 @@
     if (newPaste && pasteVal) newPaste.value = pasteVal;
     if (keepId) { const el = document.getElementById(keepId); if (el) { el.focus(); } }
     if (ui.dialog && ui.dialog.type === 'newPlayer' && !keepId) { const el = document.getElementById('dlgName'); if (el) el.focus(); }
-    if (ui.game && ui.game.scrollTo !== false) {
+    // Ab 3 Spielern scrollt die Punktetafel: Wer dran ist, bleibt immer im Bild (Neuzeichnen setzt die Position sonst zurück).
+    if (ui.game) {
       const sb = document.getElementById('scoreboard');
+      if (sb) sb.scrollLeft = boardLeft;
       const card = sb && sb.querySelector('.pcard.active');
       if (card) sb.scrollTo({ left: card.offsetLeft - (sb.clientWidth - card.clientWidth) / 2 - sb.offsetLeft, behavior: ui.game.scrollTo ? 'smooth' : 'auto' });
       ui.game.scrollTo = false;
@@ -1389,6 +1416,17 @@
       render();
     },
 
+    /** Nach dem Sieg: Die übrigen Spieler spielen um den nächsten Platz weiter. */
+    continueGame() {
+      if (window.DartFx) window.DartFx.stopWin();
+      const g = ui.game || ui.party;
+      g.engine.continueGame();
+      ui.mult = 1;
+      if (ui.game) afterGameChange();
+      keepAwake(!g.engine.isFinished);
+      render();
+    },
+
     // Spiel
     quitGame() {
       const g = ui.game;
@@ -1404,12 +1442,12 @@
       p.confirmQuit = true; render();
     },
     partyQuitCancel() { ui.party.confirmQuit = false; render(); },
-    partySummary() { saveParty(); ui.party.summary = true; render(); },
+    partySummary() { saveParty(); keepAwake(false); ui.party.summary = true; render(); },
     closeParty() { closeParty(); },
     variant(d) { prefs.game.variant = d.v; savePrefs(); render(); },
     killerLives(d) { prefs.game.killerLives = +d.v; savePrefs(); render(); },
     quitCancel() { ui.game.confirmQuit = false; render(); },
-    showSummary() { saveGame(); ui.game.summary = true; render(); },
+    showSummary() { saveGame(); keepAwake(false); ui.game.summary = true; render(); },
     closeGame() { closeGame(); },
     pickSetup() { ui.game.picking = true; render(); },
     cancelSetup() { ui.game.picking = false; render(); },
@@ -1533,12 +1571,12 @@
       const e = ui.game.engine, st = e.states[e.currentIndex];
       const before = st.visits.length, wasDone = e.isFinished;
       e.throwDart(dt); afterGameChange();
-      if (!wasDone && e.isFinished) fx = 'win';
+      if (!wasDone && e.isFinished) fx = e.places.length === 1 ? 'win' : null; // Hymne nur für den Sieger
       else if (st.visits.length > before && st.visits[st.visits.length - 1].bust) fx = ['bust', st.player.name + ' bleibt auf ' + st.remaining];
     } else if (ui.party) {
       const wasDone = ui.party.engine.isFinished;
       ui.party.engine.throwDart(dt);
-      if (ui.party.engine.isFinished) { keepAwake(false); if (!wasDone) fx = 'win'; }
+      if (ui.party.engine.isFinished) { keepAwake(false); if (!wasDone && !(ui.party.engine.places && ui.party.engine.places.length > 1)) fx = 'win'; }
     } else {
       const r = route();
       if (r.engine) {

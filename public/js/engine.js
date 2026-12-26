@@ -183,6 +183,25 @@
   function statePoints(st) { return st.visits.reduce((a, v) => a + visitScored(v), 0); }
   function stateAverage(st) { const d = stateDarts(st); return d === 0 ? 0 : statePoints(st) / d * 3; }
 
+  // ---------------------------------------------------------------- Weiterspielen um die Plätze
+  // places: Spieler-Indizes in der Reihenfolge, in der sie fertig wurden (places[0] = Sieger).
+  // CONTINUE steht im Wurfprotokoll dort, wo nach dem Sieg weitergespielt wurde – so bleibt „Rückgängig“ ein einfaches Nachspielen.
+  const CONTINUE = { next: true };
+  const activeCount = (e) => e.states.length - e.places.length;
+  /** Nächster Spieler nach Index from, der noch nicht fertig ist. */
+  function nextActive(e, from) {
+    const n = e.states.length;
+    for (let k = 1; k <= n; k++) { const i = (from + k) % n; if (e.places.indexOf(i) < 0) return i; }
+    return from;
+  }
+  /** Platz des Spielers oder 0, wenn er noch keinen hat. Bleibt nur einer übrig, ist er Letzter. */
+  function placeOf(e, i) {
+    const k = e.places.indexOf(i);
+    if (k >= 0) return k + 1;
+    return e.places.length && activeCount(e) === 1 ? e.states.length : 0;
+  }
+  const placeText = (e, name) => e.places.length === 1 ? name + ' gewinnt' : name + ' holt Platz ' + e.places.length;
+
   class X01Engine {
     /** settings: {startScore, legsToWin, doubleOut, masterIn}; players: [{id, name, colorIndex}] */
     constructor(settings, players) {
@@ -198,7 +217,11 @@
       this._reset();
     }
 
-    get isFinished() { return this.winnerIndex !== null; }
+    /** Pause nach einem Sieg bzw. Platz; mit continueGame() geht es für die übrigen weiter. */
+    get isFinished() { return this.stopped; }
+    get winnerIndex() { return this.places.length ? this.places[0] : null; }
+    get canContinue() { return this.stopped && activeCount(this) >= 2; }
+    placeOf(i) { return placeOf(this, i); }
     get current() { return this.states[this.currentIndex]; }
     get dartsLeftInVisit() { return 3 - this.currentDarts.length; }
     get winnerName() { return this.winnerIndex === null ? null : this.states[this.winnerIndex].player.name; }
@@ -214,6 +237,16 @@
       this._apply(d);
     }
 
+    /** Nach einem Sieg weiterspielen: Die übrigen Spieler spielen die nächsten Plätze aus. */
+    continueGame() {
+      if (!this.canContinue) return;
+      this.log.push(CONTINUE);
+      this._apply(CONTINUE);
+    }
+
+    /** Gespeichertes Wurfprotokoll nachspielen. */
+    replay(log) { for (const d of log) { if (d.next) this.continueGame(); else this.throwDart(d); } }
+
     undo() {
       if (!this.log.length) return;
       this.log.pop();
@@ -223,7 +256,11 @@
     }
 
     matchStats() {
-      return this.states.map((st, i) => playerMatchStats(st, i === this.winnerIndex, this.settings.outMode));
+      return this.states.map((st, i) => {
+        const s = playerMatchStats(st, i === this.winnerIndex, this.settings.outMode);
+        if (this.places.length > 1) s.place = this.placeOf(i);
+        return s;
+      });
     }
 
     _reset() {
@@ -233,14 +270,37 @@
       this.currentDarts = [];
       this.legIndex = 0;
       this.legStarter = 0;
-      this.winnerIndex = null;
+      this.places = [];
+      this.stopped = false;
       this.lastMessage = null;
       this.visitStart = s.startScore;
       this.visitStartIsIn = s.inMode === 'straight';
       this.dartsBeforeIn = 0;
     }
 
+    /** Bei einem Leg behalten alle ihre Punkte; bei mehreren Legs beginnt ein neues Leg (gewonnene Legs bleiben). */
+    _continue() {
+      this.stopped = false;
+      this.lastMessage = null;
+      if (this.settings.legsToWin > 1) this._newLeg();
+      else this.currentIndex = nextActive(this, this.currentIndex);
+      this._startVisit();
+    }
+
+    _newLeg() {
+      this.legIndex += 1;
+      for (const s of this.states) { s.remaining = this.settings.startScore; s.isIn = this.settings.inMode === 'straight'; }
+      this.legStarter = nextActive(this, this.legStarter);
+      this.currentIndex = this.legStarter;
+    }
+
+    _startVisit() {
+      this.visitStart = this.states[this.currentIndex].remaining;
+      this.visitStartIsIn = this.states[this.currentIndex].isIn;
+    }
+
     _apply(d) {
+      if (d.next) { this._continue(); return; }
       this.currentDarts.push(d);
       const st = this.states[this.currentIndex];
 
@@ -295,20 +355,17 @@
       if (checkout) {
         st.legsWon += 1;
         if (st.legsWon >= this.settings.legsToWin) {
-          this.winnerIndex = this.currentIndex;
-          this.lastMessage = name + ' gewinnt mit ' + visitScored(visit) + ' Finish!';
+          this.places.push(this.currentIndex);
+          this.stopped = true;
+          this.lastMessage = placeText(this, name) + ' mit ' + visitScored(visit) + ' Finish!';
           return;
         }
         this.lastMessage = name + ' gewinnt Leg ' + (this.legIndex + 1) + ' (' + visitScored(visit) + ' Finish)';
-        this.legIndex += 1;
-        for (const s of this.states) { s.remaining = this.settings.startScore; s.isIn = this.settings.inMode === 'straight'; }
-        this.legStarter = (this.legStarter + 1) % this.states.length;
-        this.currentIndex = this.legStarter;
+        this._newLeg();
       } else {
-        this.currentIndex = (this.currentIndex + 1) % this.states.length;
+        this.currentIndex = nextActive(this, this.currentIndex);
       }
-      this.visitStart = this.states[this.currentIndex].remaining;
-      this.visitStartIsIn = this.states[this.currentIndex].isIn;
+      this._startVisit();
     }
   }
 
@@ -911,8 +968,17 @@
     constructor(players) { this.players = players; this.log = []; this._reset(); }
     static get targets() { return CRICKET_TARGETS; }
     get current() { return this.states[this.currentIndex]; }
-    get isFinished() { return this.winnerIndex >= 0; }
-    get winnerName() { return this.isFinished ? this.states[this.winnerIndex].player.name : null; }
+    get isFinished() { return this.stopped; }
+    get winnerIndex() { return this.places.length ? this.places[0] : -1; }
+    get winnerName() { return this.places.length ? this.states[this.places[0]].player.name : null; }
+    get canContinue() { return this.stopped && activeCount(this) >= 2; }
+    placeOf(i) { return placeOf(this, i); }
+    /** Nach einem Sieg weiterspielen: Die übrigen Spieler spielen die nächsten Plätze aus. */
+    continueGame() {
+      if (!this.canContinue) return;
+      this.log.push(CONTINUE);
+      this._apply(CONTINUE);
+    }
     get dartsLeftInVisit() { return 3 - this.visit.length; }
     /** Ist die Zahl bei allen zu? Dann bringt sie niemandem mehr Punkte. */
     isDead(n) { return this.states.every((s) => s.marks[n] >= 3); }
@@ -930,9 +996,30 @@
         CRICKET_TARGETS.forEach((n) => { marks[n] = 0; });
         return { player: p, marks: marks, points: 0, totalMarks: 0, darts: 0 };
       });
-      this.currentIndex = 0; this.visit = []; this.winnerIndex = -1; this.lastMessage = null;
+      this.currentIndex = 0; this.visit = []; this.places = []; this.stopped = false; this.lastMessage = null;
+    }
+    /** Alles zu und mindestens so viele Punkte wie alle, die noch im Spiel sind. */
+    _isDone(i) {
+      const st = this.states[i];
+      return CRICKET_TARGETS.every((n) => st.marks[n] >= 3) &&
+        this.states.every((o, k) => k === i || this.places.indexOf(k) >= 0 || o.points <= st.points);
+    }
+    _finish(i) {
+      this.places.push(i);
+      this.stopped = true;
+      this.lastMessage = placeText(this, this.states[i].player.name) + '!';
+    }
+    _continue() {
+      this.stopped = false; this.visit = []; this.lastMessage = null;
+      this.currentIndex = nextActive(this, this.currentIndex);
+      // Wer schon alles zu hatte und nur an den Punkten des Siegers hing, hat den nächsten Platz sofort sicher.
+      for (let k = 0; k < this.states.length; k++) {
+        const i = (this.currentIndex + k) % this.states.length;
+        if (this.places.indexOf(i) < 0 && this._isDone(i)) { this.currentIndex = i; this._finish(i); return; }
+      }
     }
     _apply(d) {
+      if (d.next) { this._continue(); return; }
       const st = this.current;
       st.darts++;
       this.visit.push(d);
@@ -952,19 +1039,18 @@
           this.lastMessage = (n === 25 ? 'Bull' : n) + ' ist zu';
         }
       }
-      const closedAll = CRICKET_TARGETS.every((n) => st.marks[n] >= 3);
-      if (closedAll && this.states.every((o) => o === st || o.points <= st.points)) {
-        this.winnerIndex = this.currentIndex;
-        this.lastMessage = st.player.name + ' gewinnt!';
-        return;
-      }
-      if (this.visit.length === 3) { this.visit = []; this.currentIndex = (this.currentIndex + 1) % this.states.length; }
+      if (this._isDone(this.currentIndex)) { this._finish(this.currentIndex); return; }
+      if (this.visit.length === 3) { this.visit = []; this.currentIndex = nextActive(this, this.currentIndex); }
     }
     stats() {
-      return this.states.map((s, i) => ({
-        id: s.player.id, name: s.player.name, colorIndex: s.player.colorIndex, won: i === this.winnerIndex,
-        points: s.points, marks: s.totalMarks, darts: s.darts
-      }));
+      return this.states.map((s, i) => {
+        const r = {
+          id: s.player.id, name: s.player.name, colorIndex: s.player.colorIndex, won: i === this.winnerIndex,
+          points: s.points, marks: s.totalMarks, darts: s.darts
+        };
+        if (this.places.length > 1) r.place = this.placeOf(i);
+        return r;
+      });
     }
   }
   const cricketMpr = (s) => s.darts > 0 ? s.marks / s.darts * 3 : 0;

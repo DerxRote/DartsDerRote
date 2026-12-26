@@ -338,6 +338,10 @@ select.plain {
   font-family: var(--font-display); font-weight: 700; font-size: clamp(44px, 13vw, 64px); line-height: 1.05;
   font-variant-numeric: tabular-nums;
 }
+.pcard.placed { opacity: .7; }
+.pcard.placed .rest { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.pcard.placed .rest svg { width: .6em; height: .6em; color: var(--gold); }
+.scard .place { font-weight: 650; font-size: 14px; color: var(--muted); white-space: nowrap; }
 .pcard .last-darts {
   display: flex; gap: 6px; justify-content: center; align-items: baseline; min-height: 20px; margin-top: 2px;
   font-size: 13px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
