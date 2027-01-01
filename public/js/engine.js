@@ -200,6 +200,8 @@
     if (k >= 0) return k + 1;
     return e.places.length && activeCount(e) === 1 ? e.states.length : 0;
   }
+  /** Weiterspielen geht bei jeder Spielerzahl, bis auch der Letzte fertig ist (allein zu spielen gibt es nur im Training). */
+  const canContinue = (e) => e.stopped && e.states.length > 1 && activeCount(e) >= 1;
   const placeText = (e, name) => e.places.length === 1 ? name + ' gewinnt' : name + ' holt Platz ' + e.places.length;
 
   class X01Engine {
@@ -220,7 +222,7 @@
     /** Pause nach einem Sieg bzw. Platz; mit continueGame() geht es für die übrigen weiter. */
     get isFinished() { return this.stopped; }
     get winnerIndex() { return this.places.length ? this.places[0] : null; }
-    get canContinue() { return this.stopped && activeCount(this) >= 2; }
+    get canContinue() { return canContinue(this); }
     placeOf(i) { return placeOf(this, i); }
     get current() { return this.states[this.currentIndex]; }
     get dartsLeftInVisit() { return 3 - this.currentDarts.length; }
@@ -970,7 +972,7 @@
     get isFinished() { return this.stopped; }
     get winnerIndex() { return this.places.length ? this.places[0] : -1; }
     get winnerName() { return this.places.length ? this.states[this.places[0]].player.name : null; }
-    get canContinue() { return this.stopped && activeCount(this) >= 2; }
+    get canContinue() { return canContinue(this); }
     placeOf(i) { return placeOf(this, i); }
     /** Nach einem Sieg weiterspielen: Die übrigen Spieler spielen die nächsten Plätze aus. */
     continueGame() {
