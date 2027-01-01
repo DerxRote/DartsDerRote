@@ -1,8 +1,8 @@
 /* Darts Counter – Service Worker: App offline verfügbar machen.
-   Bei jeder Änderung an den Dateien VERSION hochzählen, damit Geräte die neue Version laden.
+   Bei jeder Änderung an den Dateien VERSION hochzählen (und APP_VERSION in js/app.js), damit Geräte die neue Version laden.
    /app/ (Freunde-Bereich) wird nicht vorab geladen, weil davor die Anmeldung von Cloudflare Access sitzt.
    /api/ und /cdn-cgi/ gehen immer direkt ans Netz. */
-const VERSION = 'darts-v16';
+const VERSION = 'darts-v17';
 const FILES = [
   '/', '/css/style.css', '/fonts/fonts.css', '/js/engine.js', '/js/camera.js', '/js/fx.js', '/js/app.js',
   '/manifest.webmanifest', '/manifest-app.webmanifest',
@@ -15,8 +15,14 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))
       .then(() => self.clients.claim())
+      .then(() => {
+        // Seiten bis Version 15 können sich nicht selbst aktualisieren: einmalig neu laden.
+        // Nicht abwarten, sonst wartet die Seite auf diesen Service Worker und umgekehrt.
+        if (!keys.some((k) => /^darts-v(\d|1[0-5])$/.test(k))) return;
+        self.clients.matchAll({ type: 'window' }).then((list) => list.forEach((c) => c.navigate(c.url).catch(() => { /* egal */ })));
+      }))
   );
 });
 
