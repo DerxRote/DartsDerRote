@@ -25,9 +25,10 @@ Code ändern: neuen Wert für `INVITE_CODE` setzen. Wer schon freigeschaltet ist
 | `public/fonts/` | Schriften lokal (keine Verbindung zu Google) |
 | `public/sw.js` | Offline-Betrieb. Bei jeder Änderung `VERSION` hochzählen. |
 | `src/worker.js` | Server für `/api/*`: prüft die Access-Anmeldung, liest/schreibt D1 |
+| `src/lobby.js` | Online-Spiel: Lobby mit PIN, prüft die Würfe mit `public/js/engine.js` nach |
 | `wrangler.jsonc` | Cloudflare-Einstellungen: Domain, Datenbank, Access-Team |
 
-API (nur angemeldet): `GET /api/me`, `POST /api/join` mit `{ code }`; nur für Mitglieder: `GET /api/data` liefert alles, `POST /api/sync` mit `{ ops: [{ kind, uuid, data|null }] }` speichert oder löscht.
+API (nur angemeldet): `GET /api/me`, `POST /api/join` mit `{ code }`; nur für Mitglieder: `GET /api/data` liefert alles, `POST /api/sync` mit `{ ops: [{ kind, uuid, data|null }] }` speichert oder löscht; `POST /api/lobby` mit `{ action, code, device, … }` für das Online-Spiel.
 Die Tabelle legt der Worker beim ersten Aufruf selbst an.
 
 ## Cloudflare einrichten (einmalig)
@@ -51,6 +52,15 @@ Dann http://localhost:8787 (Gast) bzw. http://localhost:8787/app/ (Freunde, ohne
 ## Weiterspielen nach dem Sieg
 
 In X01 und Cricket kann nach einem Sieg weitergespielt werden, solange noch mindestens zwei Spieler übrig sind. Wer fertig ist, ist raus; alle anderen behalten bei X01 ihre Restpunkte und gewonnenen Legs. Bleibt nur einer übrig, ist er Letzter. Gespeichert wird ein Spiel mit `place` je Spieler; Sieger bleibt, wer zuerst fertig war. Killer spielt ohnehin bis zum letzten Spieler.
+
+## Online-Spiel (Freunde-Bereich)
+
+„Neues Spiel“ → „Online zusammen spielen“: Einer erstellt eine Lobby und bekommt eine 4-stellige PIN, die anderen treten damit bei. Jeder trägt seine Würfe am eigenen Gerät ein; an einem Gerät dürfen auch mehrere Spieler sein (höchstens 8 insgesamt).
+
+- Eine Lobby ist eine Zeile in der D1-Tabelle `lobbies` (legt der Worker selbst an). Die Geräte fragen alle 1–3 Sekunden nach, ob es eine neue Version gibt.
+- Maßgeblich ist das Wurfprotokoll auf dem Server. Er spielt es mit `public/js/engine.js` nach und nimmt nur Darts von dem Gerät an, dessen Spieler dran ist. Zurücknehmen geht nur beim eigenen letzten Dart.
+- Ein gewonnenes Spiel speichert der Server genau einmal in `records`. Lobbys ohne Aktion verschwinden nach 24 Stunden.
+- Test mit zwei Browsern gegen `wrangler dev`: `node tests/online-lobby.js`
 
 ## Kamera-Zählung
 

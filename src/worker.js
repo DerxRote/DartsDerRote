@@ -10,6 +10,8 @@
  * Tabelle members. Alle anderen Daten (Spieler, Spiele, Trainings) sind gemeinsam für alle Mitglieder.
  */
 
+import { LOBBY_SCHEMA, cleanupLobbies, handleLobby } from './lobby.js';
+
 const KINDS = new Set(['players', 'games', 'trainings']);
 const MAX_OPS = 200;
 const MAX_RECORD_BYTES = 256 * 1024;
@@ -97,7 +99,8 @@ async function ensureSchema(db) {
   await db.batch([
     db.prepare('CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, uuid TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (kind, uuid))'),
     db.prepare('CREATE TABLE IF NOT EXISTS members (email TEXT PRIMARY KEY, joined_at TEXT NOT NULL)'),
-    db.prepare('CREATE TABLE IF NOT EXISTS join_attempts (email TEXT PRIMARY KEY, failures INTEGER NOT NULL, window_start INTEGER NOT NULL)')
+    db.prepare('CREATE TABLE IF NOT EXISTS join_attempts (email TEXT PRIMARY KEY, failures INTEGER NOT NULL, window_start INTEGER NOT NULL)'),
+    db.prepare(LOBBY_SCHEMA)
   ]);
   schemaReady = true;
 }
@@ -169,6 +172,7 @@ function checkPost(request) {
 }
 
 async function getData(env, user) {
+  await cleanupLobbies(env.DB); // alte Online-Lobbys entfernen (siehe Datenschutzerklärung)
   const { results } = await env.DB.prepare('SELECT kind, data FROM records').all();
   const out = { email: user.email, players: [], games: [], trainings: [] };
   for (const row of results) {
@@ -208,6 +212,14 @@ async function postSync(request, env) {
   return json({ ok: true, count: statements.length });
 }
 
+async function postLobby(request, env) {
+  const bad = checkPost(request); if (bad) return bad;
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'json' }, 400); }
+  const [status, data] = await handleLobby(env.DB, body);
+  return json(data, status);
+}
+
 // ------------------------------------------------------------ Einstieg
 
 export default {
@@ -227,6 +239,7 @@ export default {
       if (!member) return json({ error: 'not_member', email: user.email }, 403);
       if (url.pathname === '/api/data' && request.method === 'GET') return await getData(env, user);
       if (url.pathname === '/api/sync' && request.method === 'POST') return await postSync(request, env);
+      if (url.pathname === '/api/lobby' && request.method === 'POST') return await postLobby(request, env);
       return json({ error: 'Nicht gefunden' }, 404);
     } catch (e) {
       console.error('api error', e && e.stack || e);

@@ -1132,13 +1132,39 @@
     }
   }
 
+  // ---------------------------------------------------------------- Gemeinsam für App und Server (Online-Spiel)
+
+  /** Spiel aus Spielart, Einstellungen, Spielern und Wurfprotokoll aufbauen. */
+  function gameEngine(variant, settings, players, log) {
+    const e = variant === 'cricket' ? new CricketEngine(players) : variant === 'killer' ? new KillerEngine(settings, players) : new X01Engine(settings, players);
+    for (const d of log || []) { if (d.next) e.continueGame(); else e.throwDart(d); }
+    return e;
+  }
+
+  /** Datensatz eines gewonnenen Spiels für Verlauf und Statistik. */
+  function gameRecord(e, variant, uuid, date) {
+    const s = e.settings;
+    const order = (list) => list.map((x, i) => ({ order: i, stats: x }));
+    if (variant === 'cricket' || variant === 'killer') {
+      const r = { uuid: uuid, date: date, variant: variant, winnerName: e.winnerName || '', results: order(e.stats()) };
+      if (variant === 'killer') r.lives = s.lives;
+      return r;
+    }
+    return {
+      uuid: uuid, date: date,
+      startScore: s.startScore, legsToWin: s.legsToWin, inMode: s.inMode, outMode: s.outMode,
+      doubleOut: s.doubleOut, masterIn: s.masterIn,
+      winnerName: e.winnerName || '', results: order(e.matchStats())
+    };
+  }
+
   global.Darts = {
     SINGLE, DOUBLE, TRIPLE, MISS, dart, score, isDouble, isTriple, label, sum, MODES, MODE_NAMES, rules, qualifies,
     Checkout, settingsTitle, X01Engine, stateAverage, visitScored,
     emptyStats, statsAverage, statsFirst9, lifetimeStats,
     CheckoutTrainingEngine, AroundTheClockEngine, BobsEngine, ClockVariants, clockLabel,
     TrainingModes, trainingResultText, mergePayload, mergeSummary, Sample,
-    HalveItEngine, JdcEngine, CricketEngine, KillerEngine, cricketMpr, killerNumbers
+    HalveItEngine, JdcEngine, CricketEngine, KillerEngine, cricketMpr, killerNumbers, gameEngine, gameRecord
   };
   if (typeof module !== 'undefined') module.exports = global.Darts;
 })(typeof window !== 'undefined' ? window : globalThis);
