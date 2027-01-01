@@ -49,6 +49,10 @@
 <p>Gespeichert werden die Spielernamen, die ihr anlegt, sowie Spiele, Trainings und Statistiken. Alle freigeschalteten Freunde sehen und bearbeiten diese Daten gemeinsam. Spielernamen sind frei wählbar, es dürfen auch Spitznamen sein. Deine E-Mail-Adresse wird anderen Freunden nicht angezeigt.</p>
 <p>Die Daten liegen in einer Cloudflare-D1-Datenbank mit Speicherort in der EU. Damit die App auch offline funktioniert, legt dein Browser eine Kopie der gemeinsamen Daten und noch nicht übertragene Änderungen im lokalen Speicher (localStorage) ab. Diese Kopie verlässt dein Gerät nur, wenn sie mit dem Server abgeglichen wird. Dieser Speicher ist für die gewünschte Funktion nötig (§ 25 Abs. 2 Nr. 2 TDDDG).</p>
 
+<h3>Online zusammen spielen (Lobby mit PIN)</h3>
+<p>Wenn du eine Online-Lobby erstellst oder ihr beitrittst, speichert der Server für die Dauer des Spiels: die PIN, die Namen der teilnehmenden Spieler, die Spieleinstellungen, die eingetragenen Würfe und eine zufällige Gerätekennung. Die Kennung braucht es, damit nur das Gerät werfen kann, dessen Spieler gerade dran ist. Deine E-Mail-Adresse wird nicht in der Lobby gespeichert. Die anderen Teilnehmer sehen die Spielernamen und die Würfe, aber nicht deine Gerätekennung oder E-Mail-Adresse. Solange du in einer Lobby bist, fragt die App alle paar Sekunden beim Server nach neuen Würfen.</p>
+<p>Verlassen alle die Lobby, wird sie sofort gelöscht. Sonst ist sie 24 Stunden nach der letzten Aktion abgelaufen und wird gelöscht, sobald danach jemand den Freunde-Bereich öffnet. Ein gewonnenes Spiel wird wie jedes andere Spiel in den gemeinsamen Spieldaten gespeichert. Dein Browser merkt sich im lokalen Speicher die Gerätekennung und die PIN der aktuellen Lobby, damit du nach einem Neuladen weiterspielen kannst (§ 25 Abs. 2 Nr. 2 TDDDG).</p>
+
 <h3>Rechtsgrundlage</h3>
 <p>Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO, weil du den Freunde-Bereich auf eigenen Wunsch nutzt. Für die Anmelde-Protokolle und den Schutz vor Missbrauch gilt Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse: nur eingeladene Freunde sollen Zugang haben).</p>
 
@@ -86,7 +90,7 @@
 <h2>10. Änderungen</h2>
 <p>Wenn sich an den Seiten etwas ändert, passe ich diese Datenschutzerklärung an. Es gilt die Fassung, die hier steht.</p>
 
-<p class="legal-date">Stand: November 2026</p>
+<p class="legal-date">Stand: Januar 2027</p>
 <p class="legal-links"><a href="/impressum">Impressum</a> · <a href="/datenschutz">Datenschutz</a></p>
 </main>
 </body>

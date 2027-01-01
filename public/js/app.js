@@ -11,7 +11,7 @@
   'use strict';
   const D = window.Darts;
   const app = document.getElementById('app');
-  const APP_VERSION = 17; // steht unten auf der Seite; immer gleich wie VERSION in sw.js
+  const APP_VERSION = 18; // steht unten auf der Seite; immer gleich wie VERSION in sw.js
 
   // ================================================================ Speicher
 
@@ -43,6 +43,7 @@
     trainingPlayer: '',
     checkout: { targetCount: 10, dartsPerTarget: 3, maxScore: 120 },
     clockVariant: 'single',
+    onlinePlayer: '',
     deviceName: ''
   }, LS.get(KEY_PREFS, {}));
   // Ein- und Ausstiegsregel; alte Einstellungen (doubleOut/masterIn) werden übernommen.
@@ -56,7 +57,7 @@
     return base;
   }
   const saveDb = () => { if (GUEST) return; LS.set(KEY_DATA, db); Sync.track(); };
-  const savePrefs = () => LS.set(KEY_PREFS, prefs);
+  const savePrefs = () => { LS.set(KEY_PREFS, prefs); Online.setupChanged(); };
 
   const playersSorted = () => db.players.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const playerById = (id) => db.players.find((p) => p.uuid === id);
@@ -316,14 +317,14 @@
     const m = ui.mult;
     const cls = m === 2 ? 'k-double' : m === 3 ? 'k-triple' : 'k-single';
     const lab = (n) => m === 1 ? String(n) : (m === 2 ? 'D' : 'T') + n;
-    const dis = opts.disabled ? ' disabled' : '';
+    const dis = opts.disabled || opts.locked ? ' disabled' : '';
     let h = '<div class="keypad">';
     h += '<div class="mods"><button class="key mod k-double' + (m === 2 ? ' on' : '') + '" data-a="mult" data-v="2"' + dis + '>Double</button>' +
       '<button class="key mod k-triple' + (m === 3 ? ' on' : '') + '" data-a="mult" data-v="3"' + dis + '>Triple</button></div>';
     h += '<div class="grid">';
     for (let n = 1; n <= 20; n++) h += '<button class="key ' + cls + '" data-a="dart" data-v="' + n + '"' + dis + '>' + lab(n) + '</button>';
     h += '</div><div class="bottom">';
-    h += '<button class="key ' + cls + '" data-a="dart" data-v="25"' + (m === 3 || opts.disabled ? ' disabled' : '') + '>' + (m === 2 ? 'Bull' : '25') + '</button>';
+    h += '<button class="key ' + cls + '" data-a="dart" data-v="25"' + (m === 3 || dis ? ' disabled' : '') + '>' + (m === 2 ? 'Bull' : '25') + '</button>';
     h += '<button class="key k-gray" data-a="dart" data-v="0"' + dis + '>Miss</button>';
     h += '<button class="key k-undo" data-a="undo" aria-label="Rückgängig"' + (opts.canUndo && !opts.disabled ? '' : ' disabled') + '>' + icon('undo') + '</button>';
     return h + '</div></div>';
@@ -344,15 +345,10 @@
     '<div class="row rule"><span class="rule-head"><span class="strong">' + esc(label) + '</span><span class="sub2">' + esc(texts[current]) + '</span></span>' +
     segmented(D.MODES.map((m) => [m, D.MODE_NAMES[m]]), current, action) + '</div>';
 
-  function viewNewGame() {
-    const g = prefs.game;
-    const sel = selectedPlayers();
-    const r = route();
-    const reorder = !!r.reorder && sel.length > 1;
-    let h = header('Neues Spiel');
-    const variant = g.variant || 'x01';
-    h += '<div class="section">' + segmented(VARIANTS, variant, 'variant') + '</div>';
-
+  /** Spielart und Regeln – für „Neues Spiel“ und die Online-Lobby. */
+  function setupSections() {
+    const g = prefs.game, variant = g.variant || 'x01';
+    let h = '<div class="section">' + segmented(VARIANTS, variant, 'variant') + '</div>';
     if (variant === 'cricket') {
       h += section('Cricket', '<div class="row">Gespielt wird auf 15 bis 20 und Bull. Jede Zahl musst du 3-mal treffen, dann ist sie bei dir „zu“ (Double zählt 2, Triple 3). Triffst du eine Zahl, die bei dir zu ist und bei einem Gegner noch offen, bekommst du Punkte. Wer alles zu hat und mindestens so viele Punkte wie alle anderen, gewinnt.</div>');
     } else if (variant === 'killer') {
@@ -369,6 +365,18 @@
 
     if (variant === 'x01') h += section('Ein- und Ausstieg', ruleRow('Check-In', 'inMode', g.inMode, IN_TEXT) + ruleRow('Check-Out', 'outMode', g.outMode, OUT_TEXT),
       'Gerade: ' + esc(D.settingsTitle(g)));
+    return h;
+  }
+
+  function viewNewGame() {
+    const g = prefs.game;
+    const sel = selectedPlayers();
+    const r = route();
+    const reorder = !!r.reorder && sel.length > 1;
+    let h = header('Neues Spiel');
+    const variant = g.variant || 'x01';
+    if (Online.code) h += section('', '<button class="row action" data-a="openOnline">' + icon('people') + 'Zurück zur Online-Lobby ' + esc(Online.code) + '</button>');
+    h += setupSections();
 
     let body = '';
     if (!sel.length) body += '<div class="row empty">Noch keine Spieler ausgewählt.</div>';
@@ -395,6 +403,9 @@
     h += section('<span>Spieler</span>' + headRight, body, foot);
 
     h += '<div class="section"><button class="btn primary block" data-a="startGame"' + (sel.length >= (variant === 'killer' ? 2 : 1) ? '' : ' disabled') + '>' + icon('play') + 'Spiel starten</button></div>';
+    if (!Online.code) h += section('Online', FRIENDS
+      ? '<button class="row action" data-a="openOnline">' + icon('people') + 'Online zusammen spielen</button>'
+      : '<a class="row action" href="/app/">' + icon('people') + 'Online spielen (mit Freunde-Login)</a>', 'Jeder an seinem eigenen Gerät. Verbunden werdet ihr über eine PIN.');
     return h;
   }
 
@@ -436,16 +447,17 @@
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ui.game && !ui.game.engine.isFinished) keepAwake(true); });
 
-  function startGame(settings, players, log) {
-    const engine = new D.X01Engine(settings, players);
-    engine.replay(log || []);
-    ui.game = { engine: engine, saved: false, setupTargets: {}, picking: false, summary: null, confirmQuit: false, lastIndex: engine.currentIndex };
+  /** online: Kennung des Online-Spiels; dessen Spielstand liegt auf dem Server. */
+  function startGame(settings, players, log, online) {
+    const engine = D.gameEngine('x01', settings, players, log);
+    ui.game = { engine: engine, online: online || null, saved: false, setupTargets: {}, picking: false, summary: null, confirmQuit: false, lastIndex: engine.currentIndex };
     ui.mult = 1;
     keepAwake(true);
     persistGame();
   }
   function persistGame() {
     const g = ui.game;
+    if (g && g.online) return;
     if (!g || g.saved) { LS.del(KEY_ACTIVE); return; }
     LS.set(KEY_ACTIVE, { settings: g.engine.settings, players: g.engine.players, log: g.engine.log });
   }
@@ -479,13 +491,7 @@
     const g = ui.game;
     const e = g.engine;
     if (!hasWinner(e) || g.saved) return;
-    const record = {
-      uuid: uuid(), date: new Date().toISOString(),
-      startScore: e.settings.startScore, legsToWin: e.settings.legsToWin, inMode: e.settings.inMode, outMode: e.settings.outMode,
-      doubleOut: e.settings.doubleOut, masterIn: e.settings.masterIn,
-      winnerName: e.winnerName || '',
-      results: e.matchStats().map((s, order) => ({ order: order, stats: s }))
-    };
+    const record = D.gameRecord(e, 'x01', uuid(), new Date().toISOString());
     db.games.push(record);
     saveDb();
     g.saved = true;
@@ -520,12 +526,13 @@
     h += '<button class="btn' + (contest ? '' : ' primary') + ' block" data-a="' + summaryAction + '">' + (more ? 'Beenden und Statistik anzeigen' : 'Statistik anzeigen') + '</button></div>';
     // Ein sofort sicherer Platz (Cricket) entsteht ohne Dart – dann nimmt „Rückgängig“ das Weiterspielen zurück.
     const last = e.log[e.log.length - 1];
-    if (!saved) h += '<button class="link-btn" data-a="undo">' + (last && last.next ? 'Zurück' : 'Letzten Dart zurücknehmen') + '</button>';
+    if (!saved && Online.canUndo()) h += '<button class="link-btn" data-a="undo">' + (last && last.next ? 'Zurück' : 'Letzten Dart zurücknehmen') + '</button>';
     return h + (n === 1 ? hymnOff() : '') + '</div></div>';
   }
 
   function quitDialog(e, text, discard, cancel, summaryAction) {
     const won = hasWinner(e);
+    if (Online.game()) text = 'Das Spiel endet für alle in der Lobby und wird nicht gespeichert.';
     return '<div class="overlay"><div class="dialog"><h2>' + (won ? 'Spiel beenden?' : 'Spiel abbrechen?') + '</h2><p>' + (won ? 'Die bisherigen Plätze werden gespeichert.' : text) + '</p><div class="stack">' +
       (won ? '<button class="btn primary block" data-a="' + summaryAction + '">Beenden und speichern</button>'
         : '<button class="btn danger block" data-a="' + discard + '">Abbrechen ohne Speichern</button>') +
@@ -558,7 +565,7 @@
     });
     board += '</div>';
 
-    let visit = '<div class="visit"><div class="turn">' + esc(e.current.player.name) + ' ist dran</div>' + visitSlots(e.currentDarts);
+    let visit = '<div class="visit">' + turnLine(e.current.player) + visitSlots(e.currentDarts);
     // Bleibt nach dem Eröffnen unsichtbar stehen, damit der Finish-Kasten und das Tastenfeld nicht springen.
     if (e.settings.inMode === 'double' || e.settings.inMode === 'master') visit += '<div class="hint warn' + (!e.isFinished && !e.current.isIn ? '' : ' reserve') + '">' + icon('mastersIn') + (e.settings.inMode === 'master' ? 'Master In: Mit Doppel oder Triple beginnen' : 'Double In: Mit einem Doppel beginnen') + '</div>';
     visit += '<div class="msg">' + esc(e.lastMessage || '') + '</div>';
@@ -582,7 +589,7 @@
       helper += sug
         ? '<div class="hbox on">' + icon('flag') + '<span>Finish: <b>' + sug.map(D.label).join(' · ') + '</b></span></div>'
         : '<div class="hbox off">' + icon('flag') + '<span>Finish-Weg (ab 170)</span></div>';
-      helper += '<button class="hbox act" data-a="pickSetup"' + (canOfferSetup(e) ? '' : ' disabled') + '>' + icon('scope') + '<span>Was möchtest du dir stellen?</span></button>';
+      helper += '<button class="hbox act" data-a="pickSetup"' + (canOfferSetup(e) && Online.canPlay() ? '' : ' disabled') + '>' + icon('scope') + '<span>Was möchtest du dir stellen?</span></button>';
     }
     helper += '</div>';
     visit += helper;
@@ -594,7 +601,7 @@
       pad += '</div><div class="bottom"><button class="key k-double" data-a="setSetup" data-v="25"' + (50 >= e.current.remaining ? ' disabled' : '') + '>Bull</button>' +
         '<button class="key k-gray" data-a="cancelSetup">Abbrechen</button></div></div>';
     } else {
-      pad = keypad({ canUndo: e.log.length > 0 && !g.saved, disabled: e.isFinished });
+      pad = keypad({ canUndo: e.log.length > 0 && !g.saved && Online.canUndo(), disabled: e.isFinished, locked: !Online.canPlay() });
     }
 
     let h = '<div class="stage' + (setupMode ? ' setup' : '') + '">';
@@ -612,9 +619,9 @@
 
   // ================================================================ Cricket und Killer
 
-  function startParty(variant, players) {
-    const engine = variant === 'cricket' ? new D.CricketEngine(players) : new D.KillerEngine({ lives: prefs.game.killerLives }, players);
-    ui.party = { variant: variant, engine: engine, saved: false, record: null, summary: false, confirmQuit: false };
+  function startParty(variant, players, settings, log, online) {
+    const engine = D.gameEngine(variant, settings || { lives: prefs.game.killerLives }, players, log);
+    ui.party = { variant: variant, online: online || null, engine: engine, saved: false, record: null, summary: false, confirmQuit: false };
     ui.mult = 1;
     keepAwake(true);
   }
@@ -622,8 +629,7 @@
   function saveParty() {
     const p = ui.party, e = p.engine;
     if (!hasWinner(e) || p.saved) return;
-    const record = { uuid: uuid(), date: new Date().toISOString(), variant: p.variant, winnerName: e.winnerName || '', results: e.stats().map((s, order) => ({ order: order, stats: s })) };
-    if (p.variant === 'killer') record.lives = e.settings.lives;
+    const record = D.gameRecord(e, p.variant, uuid(), new Date().toISOString());
     db.games.push(record);
     saveDb();
     p.saved = true;
@@ -640,14 +646,14 @@
   function cricketPad(opts) {
     const m = ui.mult;
     const cls = m === 2 ? 'k-double' : m === 3 ? 'k-triple' : 'k-single';
-    const dis = opts.disabled ? ' disabled' : '';
+    const dis = opts.disabled || opts.locked ? ' disabled' : '';
     let h = '<div class="keypad">';
     h += '<div class="mods"><button class="key mod k-double' + (m === 2 ? ' on' : '') + '" data-a="mult" data-v="2"' + dis + '>Double</button>' +
       '<button class="key mod k-triple' + (m === 3 ? ' on' : '') + '" data-a="mult" data-v="3"' + dis + '>Triple</button></div>';
     h += '<div class="grid c3">';
     for (let n = 20; n >= 15; n--) h += '<button class="key ' + cls + '" data-a="dart" data-v="' + n + '"' + dis + '>' + (m === 1 ? '' : m === 2 ? 'D' : 'T') + n + '</button>';
     h += '</div><div class="bottom">';
-    h += '<button class="key ' + cls + '" data-a="dart" data-v="25"' + (m === 3 || opts.disabled ? ' disabled' : '') + '>' + (m === 2 ? 'Bull' : '25') + '</button>';
+    h += '<button class="key ' + cls + '" data-a="dart" data-v="25"' + (m === 3 || dis ? ' disabled' : '') + '>' + (m === 2 ? 'Bull' : '25') + '</button>';
     h += '<button class="key k-gray" data-a="dart" data-v="0"' + dis + '>Daneben</button>';
     h += '<button class="key k-undo" data-a="undo" aria-label="Rückgängig"' + (opts.canUndo && !opts.disabled ? '' : ' disabled') + '>' + icon('undo') + '</button>';
     return h + '</div></div>';
@@ -681,12 +687,12 @@
       }).join('') + '</div>';
     }
     const cur = e.current;
-    let visit = '<div class="visit"><div class="turn">' + esc(cur.player.name) + ' ist dran</div>' + visitSlots(e.visit);
+    let visit = '<div class="visit">' + turnLine(cur.player) + visitSlots(e.visit);
     if (p.variant === 'killer' && !e.isFinished) {
       visit += '<div class="hint' + (cur.isKiller ? '' : ' warn') + '">' + icon('scope') + (cur.isKiller ? 'Du bist Killer: Triff das Doppel eines Gegners' : 'Triff zuerst D' + cur.number + ', dann bist du Killer') + '</div>';
     }
     visit += '<div class="msg">' + esc(e.lastMessage || '') + '</div></div>';
-    const opts = { canUndo: e.log.length > 0 && !p.saved, disabled: e.isFinished };
+    const opts = { canUndo: e.log.length > 0 && !p.saved && Online.canUndo(), disabled: e.isFinished, locked: !Online.canPlay() };
     const pad = p.variant === 'cricket' ? cricketPad(opts) : keypad(opts);
 
     let h = '<div class="stage">';
@@ -754,6 +760,275 @@
     const game = db.games.find((g) => g.uuid === r.id);
     if (!game) return header('Statistik') + emptyState('chart', 'Spiel nicht gefunden', 'Das Spiel wurde gelöscht.');
     return header('Statistik') + summaryHtml(game);
+  }
+
+  // ================================================================ Online-Spiel (Lobby mit PIN, nur Freunde-Bereich)
+
+  // Der Spielstand liegt auf dem Server (src/lobby.js). Eigene Darts erscheinen sofort und gehen der Reihe nach über `queue`
+  // raus; alles andere kommt durch regelmäßiges Nachfragen. Weicht der Server ab, gilt immer dessen Wurfprotokoll.
+  const KEY_LOBBY = 'darts.friends.lobby.v1', KEY_DEVICE = 'darts.friends.device.v1';
+  const sameEntry = (a, b) => !!a.next === !!b.next && a.s === b.s && a.m === b.m;
+  const Online = {
+    code: LS.get(KEY_LOBBY, ''),
+    device: LS.get(KEY_DEVICE, ''),
+    state: null,
+    conn: 'ok',          // ok | lost | login
+    queue: [],
+    sending: false,
+    polling: false,
+    entering: false,
+    timer: null,
+    setupTimer: null,
+    changedAt: Date.now(),
+
+    /** Laufendes Online-Spiel auf diesem Gerät (nicht mehr, sobald die Statistik gezeigt wird). */
+    game() { const g = ui.game || ui.party; return g && g.online && !g.summary ? g : null; },
+    isMine(id) { return !!this.state && this.state.seats.some((s) => s.mine && s.player.id === id); },
+    canPlay() { const g = this.game(); return !g || (!g.ending && this.isMine(g.engine.current.player.id)); },
+    /** Zurücknehmen darf man nur den eigenen letzten Dart (oder das Weiterspielen nach einem Sieg). */
+    canUndo() {
+      const g = this.game();
+      if (!g) return true;
+      const log = g.engine.log, last = log[log.length - 1];
+      if (!last || g.ending) return false;
+      return !!last.next || this.isMine(D.gameEngine(g.variant, g.engine.settings, g.engine.players, log.slice(0, -1)).current.player.id);
+    },
+    setup() {
+      const g = prefs.game;
+      return { variant: g.variant || 'x01', startScore: g.startScore, legsToWin: g.legsToWin, inMode: g.inMode, outMode: g.outMode, lives: g.killerLives, randomOrder: !!g.randomOrder };
+    },
+    setupChanged() {
+      if (!this.code || !this.state || !this.state.isHost) return;
+      clearTimeout(this.setupTimer);
+      this.setupTimer = setTimeout(() => {
+        const st = this.state, now = this.setup();
+        if (st && st.isHost && Object.keys(now).some((k) => now[k] !== st.setup[k])) this.act('setup', { setup: now });
+      }, 500);
+    },
+
+    call(action, data) { return Sync.request('POST', '/api/lobby', Object.assign({ action: action, code: this.code, device: this.device }, data)); },
+    setConn(c) { if (this.conn !== c) { this.conn = c; render(); } },
+
+    schedule(ms) {
+      clearTimeout(this.timer);
+      if (!this.code) return;
+      if (ms === undefined) {
+        const idle = Date.now() - this.changedAt > 20 * 60000;
+        ms = this.conn !== 'ok' ? 3000 : idle ? 10000 : this.game() && !this.canPlay() ? 1200 : 2500;
+      }
+      this.timer = setTimeout(() => this.queue.length ? this.pump() : this.poll(), ms);
+    },
+    async poll() {
+      if (!this.code || this.sending || this.polling || document.visibilityState !== 'visible') return;
+      this.polling = true;
+      const code = this.code;
+      try {
+        const res = await this.call('state', { v: this.state ? this.state.version : 0 });
+        this.setConn('ok');
+        // Inzwischen selbst etwas eingetragen oder die Lobby verlassen: Antwort ist überholt.
+        if (!res.same && !this.queue.length && !this.sending && this.code === code) this.adopt(res);
+      } catch (e) { if (this.code === code) this.failed(e); }
+      this.polling = false;
+      this.schedule();
+    },
+
+    /** Spielzug in die Warteschlange legen und senden. */
+    send(action, data) {
+      this.queue.push({ action: action, data: Object.assign({ game: this.game().online }, data) });
+      this.pump();
+    },
+    async pump() {
+      if (this.sending) return;
+      this.sending = true;
+      clearTimeout(this.timer);
+      let res = null;
+      while (this.queue.length && this.code) {
+        const op = this.queue[0];
+        try { res = await this.call(op.action, op.data); this.conn = 'ok'; this.queue.shift(); } catch (e) { res = null; this.failed(e); break; }
+      }
+      this.sending = false;
+      if (res && this.code && !this.queue.length) this.adopt(res);
+      this.schedule();
+    },
+    failed(e) {
+      if (e.login) { this.setConn('login'); return; }
+      if (e instanceof TypeError || !e.status || e.status >= 500) { this.setConn('lost'); return; } // wird wiederholt
+      this.queue = [];
+      if (e.status === 410 || e.notMember) { this.forget(); toast(e.message || 'Die Lobby gibt es nicht mehr.'); return; }
+      const g = this.game();
+      if (g) g.ending = false;
+      if (e.data && e.data.lobby) this.adopt(e.data.lobby);
+      toast(e.message);
+    },
+
+    /** Lobby-Aktion außerhalb des Spiels (Start, weiterer Spieler, Einstellungen …). */
+    async act(action, data) {
+      const code = this.code;
+      try {
+        const res = await this.call(action, data);
+        this.conn = 'ok';
+        if (this.code === code) this.adopt(res);
+        this.schedule();
+      } catch (e) {
+        if (e.login || e.status === 410) this.failed(e);
+        else { toast(e.status && e.status < 500 || e.status === 503 ? e.message : 'Keine Verbindung. Bitte noch einmal versuchen.'); }
+      }
+    },
+    async enter(action, pin, takeover) {
+      const p = playerById(prefs.onlinePlayer);
+      if (!p) { toast('Wähle zuerst aus, wer du bist.'); return; }
+      if (this.entering) return;
+      if (!this.device) { this.device = uuid(); LS.set(KEY_DEVICE, this.device); }
+      this.entering = true; render();
+      let taken = null;
+      try {
+        const res = await this.call(action, { code: pin, player: asMatchPlayer(p), setup: this.setup(), takeover: takeover });
+        this.code = res.code; this.state = null; this.queue = []; this.conn = 'ok';
+        LS.set(KEY_LOBBY, this.code);
+        this.entering = false;
+        window.scrollTo(0, 0);
+        this.adopt(res);
+        this.schedule();
+      } catch (e) {
+        if (e.data && e.data.error === 'taken') taken = e.message;
+        else toast(e.login ? 'Deine Anmeldung ist abgelaufen. Bitte neu anmelden.' : e.status ? e.message : 'Keine Verbindung. Bitte noch einmal versuchen.');
+      }
+      this.entering = false;
+      if (taken) confirmDialog('Auf dieses Gerät wechseln?', taken + ' Du kannst hier weiterspielen, das andere Gerät ist dann raus.', 'Wechseln', () => this.enter(action, pin, true), false);
+      else render();
+    },
+    async leave() {
+      const old = this.code;
+      this.forget();
+      render();
+      try { await this.call('leave', { code: old }); } catch (e) { /* Lobby läuft von selbst ab */ }
+    },
+    /** Lobby auf diesem Gerät vergessen. */
+    forget() {
+      clearTimeout(this.timer); clearTimeout(this.setupTimer);
+      this.code = ''; this.state = null; this.queue = []; this.conn = 'ok';
+      LS.del(KEY_LOBBY);
+      if (this.game()) this.closeLocal();
+    },
+    closeLocal() { if (window.DartFx) window.DartFx.stopWin(); ui.game = null; ui.party = null; keepAwake(false); },
+
+    /** Spiel für alle beenden. Hat schon jemand gewonnen, speichert der Server es genau einmal. */
+    end() {
+      const g = this.game();
+      if (!g) return;
+      g.confirmQuit = false;
+      if (this.conn !== 'ok') { this.forget(); toast('Ohne Verbindung beendet. Das Spiel wurde nicht gespeichert.'); return; }
+      if (g.ending) return;
+      g.ending = true;
+      this.send('end', hasWinner(g.engine) ? { n: g.engine.log.length } : {});
+      render();
+    },
+
+    /** Stand vom Server übernehmen. */
+    adopt(st) {
+      if (this.state && st.version < this.state.version) return;
+      if (!this.state || st.version !== this.state.version) this.changedAt = Date.now();
+      this.state = st;
+      const g = st.game;
+      let fx = null, note = '';
+      const shown = ui.game || ui.party;
+      if (shown && shown.online && (!g || g.id !== shown.online) && (!shown.summary || (g && !g.endedAt))) this.closeLocal();
+      let cur = this.game();
+      if (!cur && !ui.game && !ui.party && g && !g.endedAt) {
+        ui.sheet = null; ui.dialog = null;
+        if (g.variant === 'x01') { startGame(g.settings, g.players, g.log, g.id); ui.game.scrollTo = null; } else startParty(g.variant, g.players, g.settings, g.log, g.id);
+        if (this.canPlay()) buzz();
+      } else if (cur) {
+        const was = this.canPlay();
+        fx = this.replayTo(cur, g);
+        if (g.endedAt) note = this.finish(cur, g);
+        else if (!was && this.canPlay() && !cur.engine.isFinished) buzz();
+      }
+      if (note) toast(note); else render();
+      if (fx && !note) playFx(fx);
+    },
+    replayTo(cur, g) {
+      const mine = cur.engine.log;
+      let fx = null;
+      if (mine.length <= g.log.length && mine.every((d, i) => sameEntry(d, g.log[i]))) {
+        if (mine.length === g.log.length) return null;
+        g.log.slice(mine.length).forEach((d) => {
+          if (d.next) { if (window.DartFx) window.DartFx.stopWin(); cur.engine.continueGame(); fx = null; } else fx = throwOn(d) || fx;
+        });
+      } else {
+        if (window.DartFx) window.DartFx.stopWin();
+        cur.engine = D.gameEngine(g.variant, g.settings, g.players, g.log);
+      }
+      if (ui.game) afterGameChange();
+      keepAwake(!cur.engine.isFinished);
+      return fx;
+    },
+    finish(cur, g) {
+      keepAwake(false);
+      cur.confirmQuit = false;
+      if (!hasWinner(cur.engine)) { this.closeLocal(); return 'Das Online-Spiel wurde beendet.'; }
+      cur.record = D.gameRecord(cur.engine, g.variant, g.id, g.endedAt);
+      cur.saved = true; cur.summary = true;
+      Sync.schedule(0); // gespeichertes Spiel in den Verlauf holen
+      return '';
+    },
+    pill() {
+      if (this.conn === 'login') return '<button class="online-pill off" data-a="relogin">Neu anmelden</button>';
+      return '<span class="online-pill' + (this.conn === 'ok' ? '' : ' off') + '" role="status">' + (this.conn === 'ok' ? 'Online' : 'Verbinde …') + '</span>';
+    }
+  };
+  if (FRIENDS) document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Online.code) Online.schedule(0); });
+
+  function turnLine(player) {
+    if (!Online.game()) return '<div class="turn">' + esc(player.name) + ' ist dran</div>';
+    const mine = Online.isMine(player.id);
+    return '<div class="turn' + (mine ? ' mine' : ' wait') + '">' + esc(player.name) + (mine ? ' ist dran – du wirfst' : ' wirft gerade …') + '</div>';
+  }
+
+  function viewOnline() {
+    if (!Online.code) return viewOnlineEntry();
+    const st = Online.state;
+    let h = header('Online-Lobby');
+    if (Online.conn === 'login') h += section('', '<div class="row">Deine Anmeldung ist abgelaufen. Melde dich neu an, dann geht es hier weiter.</div><button class="row action" data-a="relogin">Anmelden</button>');
+    h += '<div class="section"><div class="card pin-card"><span>PIN</span><b aria-label="PIN ' + esc(Online.code.split('').join(' ')) + '">' + esc(Online.code) + '</b><small>' +
+      (Online.conn === 'lost' ? 'Keine Verbindung, versuche es weiter …' : 'Mitspieler tippen auf „Online zusammen spielen“ und geben diese PIN ein.') + '</small></div></div>';
+    const leave = '<div class="section" style="text-align:center"><button class="link-btn" data-a="onlineLeave">Lobby verlassen</button></div>';
+    if (!st) return h + '<div class="section"><div class="card"><div class="row empty">Lobby wird geladen …</div></div></div>' + leave;
+
+    const mineCount = st.seats.filter((s) => s.mine).length;
+    let body = st.seats.map((s, i) => '<div class="row"><span class="pos">' + (st.setup.randomOrder ? icon('q') : i + 1) + '</span>' + avatar(s.player.name, s.player.colorIndex) +
+      '<span class="grow ellipsis">' + esc(s.player.name) + '</span><span class="sub2">' + (s.mine ? 'dieses Gerät' : 'anderes Gerät') + '</span>' +
+      (s.mine && mineCount > 1 ? '<button class="del" data-a="onlineRemove" data-id="' + esc(s.player.id) + '" aria-label="' + esc(s.player.name) + ' entfernen">' + icon('minus') + '</button>' : '') + '</div>').join('');
+    const free = playersSorted().filter((p) => !st.seats.some((s) => s.player.id === p.uuid));
+    if (free.length && st.seats.length < 8) body += selectRow('onlineAdd', 'Noch jemand an diesem Gerät', '', [['', 'Hinzufügen …']].concat(free.map((p) => [p.uuid, p.name])), 'onlineAdd');
+    if (st.isHost && st.seats.length > 1) body += toggle('randomOrder', 'Zufällige Startreihenfolge', prefs.game.randomOrder, 'randomOrder', 'shuffle');
+    h += section('Spieler', body, st.seats.length < 2 ? 'Warte auf Mitspieler …' : 'Geworfen wird ' + (st.setup.randomOrder ? 'in ausgeloster Reihenfolge.' : 'in dieser Reihenfolge.'));
+
+    if (st.isHost) {
+      h += setupSections();
+      h += '<div class="section"><button class="btn primary block" data-a="onlineStart"' + (st.seats.length > 1 ? '' : ' disabled') + '>' + icon('play') + (st.game ? 'Nochmal spielen' : 'Spiel starten') + '</button></div>';
+    } else {
+      const host = st.seats.find((s) => s.host);
+      h += section('Gespielt wird', '<div class="row strong">' + esc(gameTitle(st.setup.variant === 'x01' ? Object.assign({}, st.setup, { variant: undefined }) : st.setup)) + '</div>',
+        esc(host ? host.player.name : 'Der Ersteller') + ' stellt das Spiel ein und startet es. Es öffnet sich dann von selbst.');
+    }
+    return h + leave;
+  }
+
+  function viewOnlineEntry() {
+    const list = playersSorted();
+    const me = playerById(prefs.onlinePlayer);
+    const dis = me && !Online.entering ? '' : ' disabled';
+    let h = header('Online spielen');
+    h += section('Wer bist du?',
+      (list.length ? selectRow('onlinePlayer', 'Spieler an diesem Gerät', me ? me.uuid : '', (me ? [] : [['', 'Auswählen …']]).concat(list.map((p) => [p.uuid, p.name])), 'onlinePlayer') : '') +
+      '<form class="row" data-f="onlinePlayer"><input class="name-input" id="onlineNewPlayer" placeholder="Neuer Spieler" autocomplete="off" enterkeyhint="done"><button class="btn small" type="submit">Anlegen</button></form>');
+    h += section('Lobby beitreten',
+      '<form class="row" data-f="onlineJoin"><input class="name-input pin-input" id="onlinePin" placeholder="PIN" aria-label="PIN" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" enterkeyhint="go">' +
+      '<button class="btn small primary" type="submit"' + dis + '>Beitreten</button></form>', 'Die PIN zeigt dir, wer die Lobby erstellt hat.');
+    h += '<div class="section"><button class="btn primary block" data-a="onlineCreate"' + dis + '>' + icon('plus') + 'Neue Lobby erstellen</button>' +
+      '<div class="section-foot">Du bekommst eine PIN für deine Mitspieler. Jeder trägt seine Würfe am eigenen Gerät ein.</div></div>';
+    return h;
   }
 
   // ================================================================ Training
@@ -1266,6 +1541,7 @@
   function viewFor(r) {
     switch (r.v) {
       case 'newGame': return viewNewGame();
+      case 'online': return viewOnline();
       case 'trainingMenu': return viewTrainingMenu();
       case 'checkout': return viewCheckout(r);
       case 'clock': return viewClock(r);
@@ -1326,6 +1602,8 @@
     const keepId = active && active.id && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') ? active.id : null;
     const paste = document.getElementById('pasteBox');
     const pasteVal = paste ? paste.value : '';
+    const pin = document.getElementById('onlinePin');
+    const pinVal = pin ? pin.value : '';
 
     const oldBoard = document.getElementById('scoreboard');
     const boardLeft = oldBoard ? oldBoard.scrollLeft : 0;
@@ -1349,6 +1627,8 @@
     document.querySelectorAll('[data-chart]').forEach(drawChart);
     const newPaste = document.getElementById('pasteBox');
     if (newPaste && pasteVal) newPaste.value = pasteVal;
+    const newPin = document.getElementById('onlinePin');
+    if (newPin && pinVal) newPin.value = pinVal;
     if (keepId) { const el = document.getElementById(keepId); if (el) { el.focus(); } }
     if (ui.dialog && ui.dialog.type === 'newPlayer' && !keepId) { const el = document.getElementById('dlgName'); if (el) el.focus(); }
     // Ab 3 Spielern scrollt die Punktetafel: Wer dran ist, bleibt immer im Bild (Neuzeichnen setzt die Position sonst zurück).
@@ -1407,6 +1687,16 @@
       render();
     },
 
+    // Online-Spiel
+    openOnline() {
+      ui.tab = 'play'; ui.stacks.play.length = 1;
+      push({ v: 'online' });
+    },
+    onlineCreate() { Online.enter('create'); },
+    onlineStart() { Online.act('start', { setup: Online.setup() }); },
+    onlineRemove(d) { Online.act('leave', { player: d.id }); },
+    onlineLeave() { Online.leave(); },
+
     // Tastenfeld (Spiel + Checkout-Training)
     mult(d) { ui.mult = ui.mult === +d.v ? 1 : +d.v; render(); },
     dart(d) {
@@ -1419,7 +1709,10 @@
     stopHymn() { if (window.DartFx) window.DartFx.stopWin(); },
     toggleSound() { if (window.DartFx) { window.DartFx.toggleMute(); render(); } },
     undo() {
+      if (!Online.canUndo()) return;
       if (window.DartFx) window.DartFx.stopWin();
+      const on = Online.game();
+      if (on) Online.send('undo', { n: on.engine.log.length });
       if (ui.game) { if (!ui.game.saved) { ui.game.engine.undo(); afterGameChange(); if (!ui.game.engine.isFinished) keepAwake(true); } }
       else if (ui.party) { if (!ui.party.saved) { ui.party.engine.undo(); keepAwake(true); } }
       else { const r = route(); if (r.engine) r.engine.undo(); }
@@ -1430,6 +1723,7 @@
     continueGame() {
       if (window.DartFx) window.DartFx.stopWin();
       const g = ui.game || ui.party;
+      if (g.online) Online.send('add', { n: g.engine.log.length, d: { next: true } });
       g.engine.continueGame();
       ui.mult = 1;
       if (ui.game) afterGameChange();
@@ -1440,24 +1734,26 @@
     // Spiel
     quitGame() {
       const g = ui.game;
+      if (g.online && !g.summary) { if (g.engine.isFinished) Online.end(); else { g.confirmQuit = true; render(); } return; }
       if (g.engine.isFinished) { saveGame(); closeGame(); return; } // Gewonnenes Spiel nie verwerfen
       if (!g.engine.log.length || g.saved) { closeGame(); return; }
       g.confirmQuit = true; render();
     },
-    quitConfirmed() { closeGame(); },
+    quitConfirmed() { if (Online.game()) Online.end(); else closeGame(); },
     quitParty() {
       const p = ui.party;
+      if (p.online && !p.summary) { if (p.engine.isFinished) Online.end(); else { p.confirmQuit = true; render(); } return; }
       if (p.engine.isFinished) { saveParty(); closeParty(); return; }
       if (!p.engine.log.length || p.saved) { closeParty(); return; }
       p.confirmQuit = true; render();
     },
     partyQuitCancel() { ui.party.confirmQuit = false; render(); },
-    partySummary() { saveParty(); keepAwake(false); ui.party.summary = true; render(); },
-    closeParty() { closeParty(); },
+    partySummary() { if (Online.game()) { Online.end(); return; } saveParty(); keepAwake(false); ui.party.summary = true; render(); },
+    closeParty() { if (Online.game()) Online.end(); else closeParty(); },
     variant(d) { prefs.game.variant = d.v; savePrefs(); render(); },
     killerLives(d) { prefs.game.killerLives = +d.v; savePrefs(); render(); },
     quitCancel() { ui.game.confirmQuit = false; render(); },
-    showSummary() { saveGame(); keepAwake(false); ui.game.summary = true; render(); },
+    showSummary() { if (Online.game()) { Online.end(); return; } saveGame(); keepAwake(false); ui.game.summary = true; render(); },
     closeGame() { closeGame(); },
     pickSetup() { ui.game.picking = true; render(); },
     cancelSetup() { ui.game.picking = false; render(); },
@@ -1575,7 +1871,17 @@
 
   /** Einen Dart eintragen – vom Tastenfeld oder von der Kamera. */
   function applyDart(dt) {
+    if (!Online.canPlay()) return;
     buzz();
+    const on = Online.game();
+    if (on) Online.send('add', { n: on.engine.log.length, d: { s: dt.s, m: dt.m } });
+    const fx = throwOn(dt);
+    render();
+    playFx(fx);
+  }
+  function playFx(fx) { if (window.DartFx && fx) { if (fx === 'win') window.DartFx.win(); else window.DartFx.bust(fx[1]); } }
+  /** Dart ins laufende Spiel oder Training übernehmen. Ergebnis: passender Effekt oder null. */
+  function throwOn(dt) {
     let fx = null;
     if (ui.game) {
       const e = ui.game.engine, st = e.states[e.currentIndex];
@@ -1596,21 +1902,20 @@
         if (e.isFinished) finishTraining(r);
       }
     }
-    render();
-    if (window.DartFx && fx) { if (fx === 'win') window.DartFx.win(); else window.DartFx.bust(fx[1]); }
+    return fx;
   }
 
   // ================================================================ Kamera-Zählung (js/camera.js)
 
   const hymnOff = () => window.DartFx && !window.DartFx.muted ? '<button class="link-btn muted-link" data-a="stopHymn">Hymne aus</button>' : '';
-  const camButton = () => (window.DartFx ? window.DartFx.buttonHtml() : '') + (window.DartCam ? window.DartCam.buttonHtml() : '');
+  const camButton = () => (window.DartFx ? window.DartFx.buttonHtml() : '') + (Online.game() ? Online.pill() : window.DartCam ? window.DartCam.buttonHtml() : '');
   const camDart = (sc) => sc.s === 0 ? D.MISS : D.dart(sc.s, sc.m);
   let camKeys = new WeakMap(), camKeyN = 0;
   const camKey = (o) => { if (!camKeys.has(o)) camKeys.set(o, ++camKeyN); return camKeys.get(o); };
 
   /** Wohin ein von der Kamera erkannter Dart gehört. null = gerade nichts einzutragen (Kamera pausiert). */
   function camTarget() {
-    if (ui.dialog) return null;
+    if (ui.dialog || Online.game()) return null;
     if (ui.game) {
       const g = ui.game, e = g.engine;
       if (g.summary || g.picking || g.confirmQuit || e.isFinished) return null;
@@ -1688,6 +1993,8 @@
   const C = {
     startScore(el) { prefs.game.startScore = +el.value; savePrefs(); },
     randomOrder(el) { prefs.game.randomOrder = el.checked; savePrefs(); render(); },
+    onlinePlayer(el) { prefs.onlinePlayer = el.value; savePrefs(); render(); },
+    onlineAdd(el) { const p = playerById(el.value); if (p) Online.act('join', { player: asMatchPlayer(p) }); },
     trainingPlayer(el) { prefs.trainingPlayer = el.value; savePrefs(); render(); },
     targetCount(el) { prefs.checkout.targetCount = +el.value; savePrefs(); },
     dartsPerTarget(el) { prefs.checkout.dartsPerTarget = +el.value; savePrefs(); },
@@ -1719,6 +2026,18 @@
       const name = form.querySelector('#dlgName').value;
       ui.dialog = null;
       if (createPlayer(name)) render(); else render();
+    },
+    onlineJoin(form) {
+      const pin = form.querySelector('#onlinePin').value.replace(/\D/g, '');
+      if (pin.length !== 4) { toast('Die PIN hat 4 Ziffern.'); return; }
+      Online.enter('join', pin);
+    },
+    onlinePlayer(form) {
+      const input = form.querySelector('#onlineNewPlayer');
+      const p = createPlayer(input.value);
+      if (p) { prefs.onlinePlayer = p.uuid; savePrefs(); }
+      input.value = '';
+      render();
     },
     createSelect(form) {
       const input = form.querySelector('#newPlayerName');
@@ -1787,6 +2106,7 @@
   if (active && active.settings && Array.isArray(active.players) && active.players.length) {
     try { startGame(active.settings, active.players, active.log || []); ui.game.scrollTo = null; } catch (e) { LS.del(KEY_ACTIVE); ui.game = null; }
   }
+  if (Online.code) { ui.stacks.play.push({ v: 'online' }); Online.schedule(0); }
   render();
   if (FRIENDS) Sync.schedule(0);
 })();

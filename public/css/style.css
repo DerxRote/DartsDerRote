@@ -717,3 +717,16 @@ button.hbox.act:not(:disabled):hover { background: color-mix(in srgb, var(--fg) 
   .pcard .meta { font-size: 11px; }
 }
 .link-btn.muted-link { color: var(--muted); font-size: 14px; }
+
+/* ---------- Online-Spiel ---------- */
+.pin-card { text-align: center; padding: 16px; display: grid; gap: 4px; }
+.pin-card span { color: var(--muted); font-size: 13px; font-weight: 600; }
+.pin-card b { font-family: var(--font-display); font-size: 64px; line-height: 1; letter-spacing: 0.14em; margin-right: -0.14em; font-variant-numeric: tabular-nums; }
+.pin-card small { color: var(--muted); font-size: 13px; }
+.pin-input { font-size: 20px; letter-spacing: 0.2em; font-variant-numeric: tabular-nums; }
+.online-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--accent); background: none; border: 0; padding: 0; }
+.online-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.online-pill.off { color: var(--warn); }
+.visit .turn.mine { display: block; color: var(--accent); }
+.visit .turn.wait { display: block; color: var(--muted); }
+a.row.action { text-decoration: none; }
