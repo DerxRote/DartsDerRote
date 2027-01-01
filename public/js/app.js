@@ -11,6 +11,7 @@
   'use strict';
   const D = window.Darts;
   const app = document.getElementById('app');
+  const APP_VERSION = 18; // steht unten auf der Seite; immer gleich wie VERSION in sw.js
 
   // ================================================================ Speicher
 
@@ -510,14 +511,19 @@
   /** Hat schon jemand gewonnen? Dann wird das Spiel beim Beenden immer gespeichert. */
   const hasWinner = (e) => e.winnerName !== null;
 
-  /** Fenster nach einem Sieg (oder weiteren Platz) – mit „Weiterspielen“, solange noch mindestens zwei Spieler übrig sind. */
+  /** Fenster nach einem Sieg (oder weiteren Platz) – mit „Weiterspielen“, solange noch jemand nicht fertig ist. */
   function finishedDialog(e, summaryAction, saved) {
     const n = e.places ? e.places.length : 1;
     const title = n > 1 ? esc(e.states[e.places[n - 1]].player.name) + ' holt Platz ' + n + '!' : esc(e.winnerName || '') + ' gewinnt!';
     const more = !!e.canContinue && !saved;
-    let h = '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + title + '</h2><div class="stack">';
-    if (more) h += '<button class="btn primary block" data-a="continueGame">' + icon('play') + 'Um Platz ' + (n + 1) + ' weiterspielen</button>';
-    h += '<button class="btn' + (more ? '' : ' primary') + ' block" data-a="' + summaryAction + '">' + (more ? 'Beenden und Statistik anzeigen' : 'Statistik anzeigen') + '</button></div>';
+    // Ist nur noch einer übrig, steht sein Platz schon fest – dann ist „Statistik“ der Hauptknopf.
+    const contest = more && e.states.length - n >= 2;
+    let h = '<div class="overlay"><div class="dialog">' + icon('trophy', 'big-trophy') + '<h2>' + title + '</h2>';
+    // Killer spielt ohnehin bis zum Letzten: Die übrigen Plätze stehen mit dem Sieg fest.
+    if (!e.places) h += '<p>' + e.stats().filter((s) => !s.won).sort((a, b) => a.place - b.place).map((s) => 'Platz ' + s.place + ': ' + esc(s.name)).join('<br>') + '</p>';
+    h += '<div class="stack">';
+    if (more) h += '<button class="btn' + (contest ? ' primary' : '') + ' block" data-a="continueGame">' + icon('play') + 'Um Platz ' + (n + 1) + ' weiterspielen</button>';
+    h += '<button class="btn' + (contest ? '' : ' primary') + ' block" data-a="' + summaryAction + '">' + (more ? 'Beenden und Statistik anzeigen' : 'Statistik anzeigen') + '</button></div>';
     // Ein sofort sicherer Platz (Cricket) entsteht ohne Dart – dann nimmt „Rückgängig“ das Weiterspielen zurück.
     const last = e.log[e.log.length - 1];
     if (!saved && Online.canUndo()) h += '<button class="link-btn" data-a="undo">' + (last && last.next ? 'Zurück' : 'Letzten Dart zurücknehmen') + '</button>';
@@ -1611,7 +1617,7 @@
       h = '<div class="layout"><nav class="tabbar" aria-label="Bereiche"><div class="brand">' + icon('target') + 'Darts Counter</div>' +
         TABS.map((t) => '<button class="tab" data-a="tab" data-v="' + t[0] + '"' + (ui.tab === t[0] ? ' aria-current="page"' : '') + '>' + icon(t[2]) + '<span>' + t[1] + '</span></button>').join('') +
         '</nav><main class="main">' + modeBar() + (FRIENDS && Sync.state === 'notMember' ? viewJoin() : viewFor(route())) +
-        '<footer class="legal-foot"><a href="/impressum">Impressum</a> · <a href="/datenschutz">Datenschutz</a></footer></main></div>';
+        '<footer class="legal-foot"><a href="/impressum">Impressum</a> · <a href="/datenschutz">Datenschutz</a> · Version ' + APP_VERSION + '</footer></main></div>';
       if (ui.sheet === 'addPlayers') h += '<div class="sheet-wrap" data-a="closeSheetBg"><div class="sheet" role="dialog" aria-label="Spieler hinzufügen">' + sheetAddPlayers() + '</div></div>';
     }
     if (ui.dialog) h += dialogHtml(ui.dialog);

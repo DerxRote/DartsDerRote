@@ -7,6 +7,8 @@ const D = require('../public/js/engine.js');
 const ROOT = path.join(__dirname, '..', 'public');
 const checks = [];
 const expect = (name, got, want) => checks.push({ name, ok: JSON.stringify(got) === JSON.stringify(want), got, want });
+const ver = (f, re) => fs.readFileSync(path.join(ROOT, f), 'utf8').match(re)[1];
+expect('Version in app.js und sw.js gleich', ver('js/app.js', /APP_VERSION = (\d+)/), ver('sw.js', /darts-v(\d+)/));
 const P = (n) => Array.from({ length: n }, (_, i) => ({ id: 'p' + i, name: 'S' + (i + 1), colorIndex: i }));
 const thr = (e, ...darts) => darts.forEach(([s, m]) => e.throwDart(D.dart(s, m)));
 const MISS3 = [[0, 1], [0, 1], [0, 1]];
@@ -30,7 +32,7 @@ const MISS3 = [[0, 1], [0, 1], [0, 1]];
   e.undo(); expect('X01: Rückgängig nimmt das Weiterspielen zurück', [e.isFinished, e.places.length], [true, 2]);
   e.continueGame();
   thr(e, ...MISS3, [20, 3], [20, 1], [1, 1]);   // S4 daneben, S1 fertig
-  expect('X01: letzter Spieler automatisch Letzter', [e.canContinue, [0, 1, 2, 3].map((i) => e.placeOf(i))], [false, [3, 1, 2, 4]]);
+  expect('X01: letzter Spieler automatisch Letzter, darf aber noch fertig spielen', [e.canContinue, [0, 1, 2, 3].map((i) => e.placeOf(i))], [true, [3, 1, 2, 4]]);
   expect('X01: nur ein Sieger in der Statistik', e.matchStats().map((s) => [s.won, s.place]), [[false, 3], [true, 1], [false, 2], [false, 4]]);
 }
 // ---- X01 mit 2 Legs, 3 Spieler
@@ -43,13 +45,33 @@ const MISS3 = [[0, 1], [0, 1], [0, 1]];
   e.continueGame();
   expect('Legs: gleiches Leg geht mit Restpunkten weiter', [e.legIndex, e.currentIndex, e.states.map((s) => s.legsWon), e.states[2].remaining], [2, 1, [2, 1, 0], 61]);
   thr(e, ...out);
-  expect('Legs: S2 holt Platz 2', [e.isFinished, e.canContinue, e.placeOf(2)], [true, false, 3]);
+  expect('Legs: S2 holt Platz 2', [e.isFinished, e.canContinue, e.placeOf(2)], [true, true, 3]);
 }
-// ---- Zu zweit gibt es nichts weiterzuspielen
+// ---- Jede Spielerzahl: bis zum letzten Platz ausspielen
+for (let n = 2; n <= 8; n++) {
+  const e = new D.X01Engine({ startScore: 101, legsToWin: 1, outMode: 'straight' }, P(n));
+  const c = new D.CricketEngine(P(n));
+  const buttons = [0, 0];
+  for (let guard = 0; guard < 999 && !(e.isFinished && !e.canContinue); guard++) {
+    if (e.isFinished) { buttons[0]++; e.continueGame(); } else thr(e, [20, 3], [20, 2], [1, 1]);
+  }
+  for (let guard = 0; guard < 9999 && !(c.isFinished && !c.canContinue); guard++) {
+    if (c.isFinished) { buttons[1]++; c.continueGame(); continue; }
+    const t = D.CricketEngine.targets.find((x) => c.current.marks[x] < 3);
+    thr(c, t === 25 ? [25, 1] : [t, 3]);
+  }
+  const all = Array.from({ length: n }, (_, i) => i + 1);
+  expect(n + ' Spieler: nach jedem Platz geht es weiter', [buttons, e.matchStats().map((s) => s.place).sort((a, b) => a - b), c.stats().map((s) => s.place).sort((a, b) => a - b)], [[n - 1, n - 1], all, all]);
+}
+{
+  const e = new D.X01Engine({ startScore: 101, legsToWin: 1, outMode: 'straight' }, P(1));
+  thr(e, [20, 3], [20, 2], [1, 1]);
+  expect('Allein: kein Weiterspielen', [e.isFinished, e.canContinue], [true, false]);
+}
 {
   const e = new D.X01Engine({ startScore: 101, legsToWin: 1, outMode: 'straight' }, P(2));
   thr(e, [20, 3], [20, 2], [1, 1]);
-  expect('Zu zweit: kein Weiterspielen', [e.isFinished, e.canContinue, 'place' in e.matchStats()[0]], [true, false, false]);
+  expect('Zu zweit: Weiterspielen um Platz 2 möglich', [e.isFinished, e.canContinue, 'place' in e.matchStats()[0]], [true, true, false]);
 }
 // ---- Cricket
 {
@@ -120,7 +142,12 @@ const server = http.createServer((req, res) => {
   expect('Beenden speichert das Ergebnis', await title(), 'Spiel beenden?');
   await click('[data-a="quitCancel"]'); await click('[data-a="undo"]');
   await out();
-  expect('Fenster: Platz 2, kein Weiterspielen mehr', [await title(), await pg.$('[data-a="continueGame"]')], ['Spieler 3 holt Platz 2!', null]);
+  expect('Fenster: Platz 2, letzter darf fertig spielen', [await title(), await pg.textContent('[data-a="continueGame"]'), await pg.textContent('.dialog .btn.primary')], ['Spieler 3 holt Platz 2!', 'Um Platz 3 weiterspielen', 'Beenden und Statistik anzeigen']);
+  await shot('weiterspielen-dritt');
+  await click('[data-a="continueGame"]');
+  expect('Zu dritt: Spieler 2 spielt um Platz 3', await pg.textContent('.turn'), 'Spieler 2 ist dran');
+  await out();
+  expect('Zu dritt: alle fertig', [await title(), await pg.$('[data-a="continueGame"]')], ['Spieler 2 holt Platz 3!', null]);
   await click('[data-a="showSummary"]');
   expect('Statistik nach Platz sortiert', await pg.$$eval('.scard .top', (l) => l.map((x) => x.innerText.replace(/\s+/g, ' ').trim().slice(2))), ['Spieler 1', 'Spieler 3 Platz 2', 'Spieler 2 Platz 3']);
   await shot('weiterspielen-statistik');
@@ -151,7 +178,7 @@ const server = http.createServer((req, res) => {
   await click('[data-a="partyQuitCancel"]');
   await dart(nums[1], 2); await miss(); await miss();
   await dart(nums[1], 2); await dart(nums[2], 2); await dart(nums[2], 2); await miss(); await dart(nums[2], 2);
-  expect('Killer: Sieger ohne Weiterspielen', [await title(), await pg.$('[data-a="continueGame"]')], ['Spieler 1 gewinnt!', null]);
+  expect('Killer: Sieger und alle Plätze', [await title(), await pg.$('[data-a="continueGame"]'), await pg.textContent('.dialog p')], ['Spieler 1 gewinnt!', null, 'Platz 2: Spieler 3Platz 3: Spieler 2']);
 
   // Freunde-Bereich zu viert: bis Platz 3 ausspielen, danach ist Schluss
   await pg.goto('http://localhost:' + server.address().port + '/impressum.html');
@@ -176,7 +203,7 @@ const server = http.createServer((req, res) => {
   await shot('weiterspielen-viert');
   await click('[data-a="continueGame"]');
   await miss(); await dart(20, 3); await dart(1, 1); await dart(10, 2);
-  expect('Zu viert: Anna holt Platz 3, danach Schluss', [await title(), await pg.$('[data-a="continueGame"]')], ['Anna holt Platz 3!', null]);
+  expect('Zu viert: Anna holt Platz 3', [await title(), await pg.textContent('[data-a="continueGame"]')], ['Anna holt Platz 3!', 'Um Platz 4 weiterspielen']);
 
   checks.forEach((c) => console.log((c.ok ? '✓ ' : '✗ ') + c.name + (c.ok ? '' : ' – bekommen ' + JSON.stringify(c.got) + ', erwartet ' + JSON.stringify(c.want))));
   if (errs.length) console.log('Fehler im Browser:', errs);
