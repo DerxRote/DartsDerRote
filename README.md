@@ -85,6 +85,7 @@ Tests (ohne Kamera, mit simulierter Scheibe):
 
 ```
 node tests/continue-game.js      # Weiterspielen nach dem Sieg: Regeln, Rückgängig, Speichern (Browser)
+node tests/name-input.js         # Namenseingabe: Text bleibt, wenn die Handy-Tastatur aufgeht (Browser)
 node tests/camera-geometry.js    # Feldbestimmung und Kalibrier-Mathematik nachrechnen
 node tests/camera-sim.js 10      # Erkennungsquote für verschiedene Kamera-Positionen
 node tests/camera-sim.js ablauf  # Sonderfälle: Pfeil fällt heraus, Person vor der Scheibe, Ziehen
