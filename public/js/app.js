@@ -11,7 +11,7 @@
   'use strict';
   const D = window.Darts;
   const app = document.getElementById('app');
-  const APP_VERSION = 18; // steht unten auf der Seite; immer gleich wie VERSION in sw.js
+  const APP_VERSION = 19; // steht unten auf der Seite; immer gleich wie VERSION in sw.js
 
   // ================================================================ Speicher
 
@@ -157,9 +157,9 @@
       this.busy = false;
       if (Object.keys(this.pending).length && this.state === 'idle') this.schedule(500);
       // Neu zeichnen, aber kein Eingabefeld oder Dialog stören.
-      const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-      if ((!ui.dialog && !typing) || before !== this.state && (before === 'notMember' || this.state === 'notMember')) render();
-      else if (before !== this.state) { const el = document.getElementById('syncState'); if (el) el.outerHTML = syncBadge(); }
+      const choosing = document.activeElement && document.activeElement.tagName === 'SELECT';
+      if ((!ui.dialog && !choosing) || before !== this.state && (before === 'notMember' || this.state === 'notMember')) renderQuiet();
+      if (stale || before !== this.state) { const el = document.getElementById('syncState'); if (el) el.outerHTML = syncBadge(); }
     }
   };
   if (FRIENDS) {
@@ -268,7 +268,8 @@
   function toast(text) {
     ui.toast = text;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { ui.toast = null; render(); }, 3200);
+    // Nur den Hinweis entfernen, nicht neu zeichnen: Vielleicht wird gerade getippt.
+    toastTimer = setTimeout(() => { ui.toast = null; const el = app.querySelector('.toast'); if (el) el.remove(); }, 3200);
     render();
   }
   function buzz() { try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { /* egal */ } }
@@ -807,7 +808,7 @@
     },
 
     call(action, data) { return Sync.request('POST', '/api/lobby', Object.assign({ action: action, code: this.code, device: this.device }, data)); },
-    setConn(c) { if (this.conn !== c) { this.conn = c; render(); } },
+    setConn(c) { if (this.conn !== c) { this.conn = c; renderQuiet(); } },
 
     schedule(ms) {
       clearTimeout(this.timer);
@@ -944,7 +945,7 @@
         if (g.endedAt) note = this.finish(cur, g);
         else if (!was && this.canPlay() && !cur.engine.isFinished) buzz();
       }
-      if (note) toast(note); else render();
+      if (note) toast(note); else if (this.game()) render(); else renderQuiet();
       if (fx && !note) playFx(fx);
     },
     replayTo(cur, g) {
@@ -1597,13 +1598,35 @@
       '<a class="link-btn" href="/cdn-cgi/access/logout">Abmelden</a></div>';
   }
 
+  // Neu zeichnen ersetzt alle Elemente, auch das Textfeld, in das gerade getippt wird. Handy-Tastaturen brechen dabei das
+  // angefangene Wort ab. Alles, was nebenher passiert (Fenstergröße, Abgleich, Verbindung), wartet deshalb das Tippen ab.
+  const TEXT_FIELDS = 'input:not([type]), input[type="text"], textarea';
+  const isTyping = () => { const el = document.activeElement; return !!el && app.contains(el) && el.matches(TEXT_FIELDS); };
+  let stale = false, staleTimer = null, pressed = false;
+  /** Neu zeichnen, sobald niemand tippt und kein Finger auf dem Bildschirm liegt (sonst ginge der Tipp ins Leere). */
+  function renderQuiet() { if (pressed || isTyping()) stale = true; else render(); }
+  /** Kurz warten, damit ein Tipp, der das Feld verlässt, seinen Knopf noch trifft. */
+  function renderSoon() {
+    stale = true;
+    clearTimeout(staleTimer);
+    staleTimer = setTimeout(() => { if (stale) renderQuiet(); }, 400);
+  }
+  app.addEventListener('focusout', () => { if (stale) renderSoon(); });
+  window.addEventListener('pointerdown', () => { pressed = true; }, true);
+  ['pointerup', 'pointercancel', 'blur'].forEach((t) => window.addEventListener(t, (ev) => {
+    if (t === 'blur' && ev.target !== window) return;
+    pressed = false;
+    if (stale) renderSoon();
+  }, true));
+
   function render() {
+    stale = false;
     const active = document.activeElement;
     const keepId = active && active.id && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') ? active.id : null;
-    const paste = document.getElementById('pasteBox');
-    const pasteVal = paste ? paste.value : '';
-    const pin = document.getElementById('onlinePin');
-    const pinVal = pin ? pin.value : '';
+    // Angefangene Eingaben und Scroll-Positionen überstehen das Neuzeichnen.
+    const drafts = Array.from(app.querySelectorAll(TEXT_FIELDS)).filter((el) => el.id && (el === active || !el.dataset.c))
+      .map((el) => ({ id: el.id, of: el.dataset.id, value: el.value, from: el.selectionStart, to: el.selectionEnd }));
+    const scrolled = ['.stage', '.sheet'].map((q) => { const el = app.querySelector(q); return [q, el ? el.scrollTop : 0, el && !!el.querySelector('.stage-body')]; });
 
     const oldBoard = document.getElementById('scoreboard');
     const boardLeft = oldBoard ? oldBoard.scrollLeft : 0;
@@ -1625,11 +1648,12 @@
     app.innerHTML = h;
 
     document.querySelectorAll('[data-chart]').forEach(drawChart);
-    const newPaste = document.getElementById('pasteBox');
-    if (newPaste && pasteVal) newPaste.value = pasteVal;
-    const newPin = document.getElementById('onlinePin');
-    if (newPin && pinVal) newPin.value = pinVal;
-    if (keepId) { const el = document.getElementById(keepId); if (el) { el.focus(); } }
+    drafts.forEach((d) => { const el = document.getElementById(d.id); if (el && el.dataset.id === d.of) el.value = d.value; });
+    scrolled.forEach(([q, top, body]) => { const el = top && app.querySelector(q); if (el && !!el.querySelector('.stage-body') === body) el.scrollTop = top; });
+    if (keepId) {
+      const el = document.getElementById(keepId), d = drafts.find((x) => x.id === keepId);
+      if (el) { el.focus({ preventScroll: true }); if (d) el.setSelectionRange(d.from, d.to); }
+    }
     if (ui.dialog && ui.dialog.type === 'newPlayer' && !keepId) { const el = document.getElementById('dlgName'); if (el) el.focus(); }
     // Ab 3 Spielern scrollt die Punktetafel: Wer dran ist, bleibt immer im Bild (Neuzeichnen setzt die Position sonst zurück).
     if (ui.game) {
@@ -2004,7 +2028,7 @@
     playerName(el) {
       const p = playerById(el.dataset.id);
       const name = el.value.trim();
-      if (p && name) { p.name = name; saveDb(); render(); } else if (p) { el.value = p.name; }
+      if (p && name) { p.name = name; saveDb(); renderSoon(); } else if (p) { el.value = p.name; }
     },
     importFile(el) {
       const f = el.files && el.files[0];
@@ -2075,8 +2099,12 @@
       else if (ui.party && ui.party.confirmQuit) { ui.party.confirmQuit = false; render(); }
     }
   });
-  let resizeTimer = null;
-  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 120); });
+  // Nur die Breite zählt: Die Höhe ändert sich auf dem Handy ständig (Tastatur, Adressleiste) und wird allein vom CSS geregelt.
+  let resizeTimer = null, drawnWidth = window.innerWidth;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (window.innerWidth !== drawnWidth) { drawnWidth = window.innerWidth; renderQuiet(); } }, 120);
+  });
 
   // ================================================================ Neue Version übernehmen
 
