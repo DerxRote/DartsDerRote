@@ -1027,7 +1027,7 @@
       '<form class="row" data-f="onlineJoin"><input class="name-input pin-input" id="onlinePin" placeholder="PIN" aria-label="PIN" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" enterkeyhint="go">' +
       '<button class="btn small primary" type="submit"' + dis + '>Beitreten</button></form>', 'Die PIN zeigt dir, wer die Lobby erstellt hat.');
     h += '<div class="section"><button class="btn primary block" data-a="onlineCreate"' + dis + '>' + icon('plus') + 'Neue Lobby erstellen</button>' +
-      '<div class="section-foot">Du bekommst eine PIN für deine Mitspieler. Jeder trägt seine Würfe am eigenen Gerät ein.</div></div>';
+      '<div class="section-foot">Du bekommst eine PIN für deine Mitspieler. Jeder trägt seine Würfe am eigenen Gerät ein. Es gelten die <a href="/nutzung" style="color:inherit">Nutzungshinweise</a>.</div></div>';
     return h;
   }
 
@@ -1617,7 +1617,7 @@
       h = '<div class="layout"><nav class="tabbar" aria-label="Bereiche"><div class="brand">' + icon('target') + 'Darts Counter</div>' +
         TABS.map((t) => '<button class="tab" data-a="tab" data-v="' + t[0] + '"' + (ui.tab === t[0] ? ' aria-current="page"' : '') + '>' + icon(t[2]) + '<span>' + t[1] + '</span></button>').join('') +
         '</nav><main class="main">' + modeBar() + (FRIENDS && Sync.state === 'notMember' ? viewJoin() : viewFor(route())) +
-        '<footer class="legal-foot"><a href="/impressum">Impressum</a> · <a href="/datenschutz">Datenschutz</a> · Version ' + APP_VERSION + '</footer></main></div>';
+        '<footer class="legal-foot"><a href="/impressum">Impressum</a> · <a href="/datenschutz">Datenschutz</a> · <a href="/nutzung">Nutzung</a> · Version ' + APP_VERSION + '</footer></main></div>';
       if (ui.sheet === 'addPlayers') h += '<div class="sheet-wrap" data-a="closeSheetBg"><div class="sheet" role="dialog" aria-label="Spieler hinzufügen">' + sheetAddPlayers() + '</div></div>';
     }
     if (ui.dialog) h += dialogHtml(ui.dialog);
